@@ -1,13 +1,20 @@
 package com.example
 
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import com.example.core.model.CallState
 import com.example.ui.MySoftphoneRoot
 import com.example.ui.SoftphoneViewModel
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -15,8 +22,27 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val myApp = application as MySoftphoneApp
+        val initialCall = myApp.sipEngine.activeCall.value ?: myApp.simCallManager.activeSimCall.value
+        val initialShowOverLock = initialCall != null &&
+            initialCall.state != CallState.ENDED &&
+            initialCall.state != CallState.IDLE
+        updateLockScreenFlags(initialShowOverLock)
+
         enableEdgeToEdge()
         handleDialIntent(intent)
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                viewModel.activeCall.collect { call ->
+                    val hasCall = call != null &&
+                        call.state != CallState.ENDED &&
+                        call.state != CallState.IDLE
+                    updateLockScreenFlags(hasCall)
+                }
+            }
+        }
+
         setContent {
             MySoftphoneRoot(viewModel = viewModel)
         }
@@ -26,6 +52,22 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleDialIntent(intent)
+    }
+
+    private fun updateLockScreenFlags(showOverLockScreen: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(showOverLockScreen)
+            setTurnScreenOn(showOverLockScreen)
+        } else {
+            @Suppress("DEPRECATION")
+            val lockFlags = WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            if (showOverLockScreen) {
+                window.addFlags(lockFlags)
+            } else {
+                window.clearFlags(lockFlags)
+            }
+        }
     }
 
     private fun handleDialIntent(intent: Intent?) {

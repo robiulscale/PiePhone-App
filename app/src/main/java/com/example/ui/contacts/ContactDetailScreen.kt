@@ -83,6 +83,10 @@ import com.example.ui.theme.CoralDanger
 import com.example.ui.theme.CyanPrimary
 import com.example.ui.theme.EmeraldCall
 import com.example.ui.theme.JetBrainsMono
+import com.example.ui.theme.LiquidGlassBackdrop
+import com.example.ui.theme.LiquidGlassCard
+import com.example.ui.theme.LiquidGlassCircleButton
+import com.example.ui.theme.glassContainerColor
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -201,48 +205,44 @@ fun ContactDetailScreen(
         }
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-        contentAlignment = Alignment.TopCenter
-    ) {
+    LiquidGlassBackdrop(modifier = modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .widthIn(max = 640.dp)
                 .fillMaxSize()
+                .align(Alignment.TopCenter)
         ) {
             // Top bar with Back button
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
+                LiquidGlassCircleButton(
+                    size = 44.dp,
                     onClick = onNavigateBack,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("contact_detail_back")
+                    modifier = Modifier.testTag("contact_detail_back")
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Back",
-                        tint = MaterialTheme.colorScheme.onSurface
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
                 Spacer(modifier = Modifier.weight(1f))
                 if (primaryNumber.isNotBlank()) {
-                    IconButton(
+                    LiquidGlassCircleButton(
+                        size = 44.dp,
                         onClick = { onLoadToDialer(primaryNumber) },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("contact_detail_keypad")
+                        modifier = Modifier.testTag("contact_detail_keypad")
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Dialpad,
                             contentDescription = "Open in Keypad",
-                            tint = MaterialTheme.colorScheme.onSurface
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -260,9 +260,8 @@ fun ContactDetailScreen(
 
                 Box(contentAlignment = Alignment.TopCenter) {
                     // Main Hero Card
-                    Surface(
+                    LiquidGlassCard(
                         shape = RoundedCornerShape(26.dp),
-                        color = MaterialTheme.colorScheme.surface,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 40.dp)
@@ -387,9 +386,8 @@ fun ContactDetailScreen(
                 // Additional phone numbers card (if contact has multiple numbers)
                 if (extraNumbers.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(14.dp))
-                    Surface(
+                    LiquidGlassCard(
                         shape = RoundedCornerShape(24.dp),
-                        color = MaterialTheme.colorScheme.surface,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(vertical = 6.dp)) {
@@ -454,10 +452,9 @@ fun ContactDetailScreen(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // Samsung One UI History Card
-                Surface(
+                // Glass History Card
+                LiquidGlassCard(
                     shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surface,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -525,11 +522,11 @@ fun ContactDetailScreen(
                 Spacer(modifier = Modifier.height(24.dp))
             }
 
-            // Bottom Samsung One UI Action Bar: Edit & Share
+            // Bottom Glass Action Bar: Edit & Share
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.background)
+                    .background(glassContainerColor(elevated = true))
                     .navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,

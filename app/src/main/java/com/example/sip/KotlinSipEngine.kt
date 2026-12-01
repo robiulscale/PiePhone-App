@@ -1,5 +1,6 @@
 package com.example.sip
 
+import android.media.AudioDeviceInfo
 import com.example.core.model.AccountRuntimeState
 import com.example.core.model.ActiveCallSession
 import com.example.core.model.CallDirection
@@ -73,6 +74,9 @@ class KotlinSipEngine : SipEngine {
     @Volatile
     private var settings = SoftphoneSettings()
 
+    @Volatile
+    private var currentPreferredDevice: AudioDeviceInfo? = null
+
     private val logSeq = AtomicLong(1L)
 
     private inner class AccountTransportContext(
@@ -83,6 +87,7 @@ class KotlinSipEngine : SipEngine {
         var remoteHost: String,
         var remotePort: Int
     ) {
+        val originalDomain: String = account.domain
         var regCallId: String = SipMessageCodec.newCallId(localIp)
         var regFromTag: String = SipMessageCodec.newTag()
         val cseq = AtomicInteger(1)
@@ -95,6 +100,8 @@ class KotlinSipEngine : SipEngine {
         var sentAuthHeader = false
         var lastAuthRealm: String? = null
         var triedRealmAsDomain = false
+        var triedUserAtRealmOrigDomain = false
+        var triedUserAtRealmRealmDomain = false
 
         @Volatile
         var closed = false
@@ -136,10 +143,14 @@ class KotlinSipEngine : SipEngine {
         val sipCallId: String,
         val accountId: Long,
         val remoteUri: String,
+        var remoteTargetUri: String = remoteUri,
+        var routeSet: List<String> = emptyList(),
         val fromTag: String,
         var toTag: String? = null,
         var inviteCseq: Int = 1,
         var authRetried: Boolean = false,
+        var rtpAdvertisedIp: String = "",
+        var rtpAdvertisedPort: Int = 0,
         var pendingIncomingInvite: ParsedSipMessage.Request? = null,
         var rtpSession: RtpAudioSession? = null,
         var session: ActiveCallSession
@@ -154,6 +165,13 @@ class KotlinSipEngine : SipEngine {
 
     override fun updateSettings(settings: SoftphoneSettings) {
         this.settings = settings
+    }
+
+    override fun setPreferredOutputDevice(device: AudioDeviceInfo?) {
+        currentPreferredDevice = device
+        activeCallContexts.values.forEach { ctx ->
+            ctx.rtpSession?.setPreferredOutputDevice(device)
+        }
     }
 
     override suspend fun registerAccount(account: SipAccount, password: String) = withContext(Dispatchers.IO) {
@@ -340,21 +358,39 @@ class KotlinSipEngine : SipEngine {
             }
         }
 
-        val effectiveAccount = if (ctx.triedRealmAsDomain) ctx.account else account
+        val effectiveAccount = if (ctx.triedRealmAsDomain || ctx.triedUserAtRealmOrigDomain || ctx.triedUserAtRealmRealmDomain) {
+            ctx.account
+        } else {
+            account
+        }
         ctx.password = password
         val callId = UUID.randomUUID().toString()
         val sipCallId = SipMessageCodec.newCallId(ctx.localIp)
         val fromTag = SipMessageCodec.newTag()
         val targetUri = SipMessageCodec.normalizeTargetUri(target, effectiveAccount.domain)
+        val initialPt = if (effectiveAccount.audioCodecs.firstOrNull()?.equals("PCMA", true) == true) 8 else 0
         val rtp = RtpAudioSession(
-            payloadType = if (effectiveAccount.audioCodecs.firstOrNull()?.equals("PCMA", true) == true) 8 else 0,
+            initialPayloadType = initialPt,
             enableAec = settings.echoCancellation,
-            enableNs = settings.noiseSuppression
-        )
-        val videoRtpPort = if (isVideo) rtp.localPort + 2 else 0
+            enableNs = settings.noiseSuppression,
+            onDiagnostic = { summary, detail ->
+                logSip("RTP", effectiveAccount.accountName, summary, detail)
+            }
+        ).apply {
+            currentPreferredDevice?.let { setPreferredOutputDevice(it) }
+        }
+        val stunHost = effectiveAccount.stunServer.ifBlank { settings.defaultStunServer }
+        val rtpMapped = if (effectiveAccount.transport == SipTransport.UDP && stunHost.isNotBlank()) {
+            StunClient.discoverMappedAddressOnSocket(rtp.rawSocket, stunHost, timeoutMs = 750)
+        } else {
+            null
+        }
+        val rtpPublicIp = if (rtpMapped?.isReflexive == true) rtpMapped.ip else ctx.localIp
+        val rtpPublicPort = if (rtpMapped?.isReflexive == true && rtpMapped.port > 0) rtpMapped.port else rtp.localPort
+        val videoRtpPort = if (isVideo) rtpPublicPort + 2 else 0
         val sdp = SipMessageCodec.buildSdpOffer(
-            localIp = ctx.localIp,
-            audioRtpPort = rtp.localPort,
+            localIp = rtpPublicIp,
+            audioRtpPort = rtpPublicPort,
             audioCodecs = effectiveAccount.audioCodecs,
             includeVideo = isVideo,
             videoRtpPort = videoRtpPort,
@@ -392,6 +428,8 @@ class KotlinSipEngine : SipEngine {
             remoteUri = targetUri,
             fromTag = fromTag,
             inviteCseq = inviteCseq,
+            rtpAdvertisedIp = rtpPublicIp,
+            rtpAdvertisedPort = rtpPublicPort,
             rtpSession = rtp,
             session = session
         )
@@ -416,18 +454,39 @@ class KotlinSipEngine : SipEngine {
         val remoteSdp = SipMessageCodec.parseSdp(inviteReq.body)
 
         val rtp = RtpAudioSession(
-            payloadType = remoteSdp?.codecPayloadType ?: 0,
+            initialPayloadType = remoteSdp?.codecPayloadType ?: 0,
             enableAec = settings.echoCancellation,
-            enableNs = settings.noiseSuppression
-        )
+            enableNs = settings.noiseSuppression,
+            onDiagnostic = { summary, detail ->
+                logSip("RTP", accountCtx.account.accountName, summary, detail)
+            }
+        ).apply {
+            currentPreferredDevice?.let { setPreferredOutputDevice(it) }
+        }
+        val stunHost = accountCtx.account.stunServer.ifBlank { settings.defaultStunServer }
+        val rtpMapped = if (accountCtx.account.transport == SipTransport.UDP && stunHost.isNotBlank()) {
+            StunClient.discoverMappedAddressOnSocket(rtp.rawSocket, stunHost, timeoutMs = 650)
+        } else {
+            null
+        }
+        val rtpPublicIp = if (rtpMapped?.isReflexive == true) rtpMapped.ip else accountCtx.localIp
+        val rtpPublicPort = if (rtpMapped?.isReflexive == true && rtpMapped.port > 0) rtpMapped.port else rtp.localPort
+        callCtx.rtpAdvertisedIp = rtpPublicIp
+        callCtx.rtpAdvertisedPort = rtpPublicPort
         callCtx.rtpSession = rtp
+
         val toTag = callCtx.toTag ?: SipMessageCodec.newTag().also { callCtx.toTag = it }
+        val offeredCodecs = if (remoteSdp != null) {
+            listOf(if (remoteSdp.codecPayloadType == 8) "PCMA" else "PCMU")
+        } else {
+            accountCtx.account.audioCodecs
+        }
         val sdp = SipMessageCodec.buildSdpOffer(
-            localIp = accountCtx.localIp,
-            audioRtpPort = rtp.localPort,
-            audioCodecs = accountCtx.account.audioCodecs,
+            localIp = rtpPublicIp,
+            audioRtpPort = rtpPublicPort,
+            audioCodecs = offeredCodecs,
             includeVideo = isVideo && remoteSdp?.videoPort != null,
-            videoRtpPort = if (isVideo) rtp.localPort + 2 else 0,
+            videoRtpPort = if (isVideo) rtpPublicPort + 2 else 0,
             videoCodecs = accountCtx.account.videoCodecs
         )
         val okResp = SipMessageCodec.buildResponse(
@@ -443,8 +502,14 @@ class KotlinSipEngine : SipEngine {
         )
         accountCtx.sendRaw(okResp, "200 OK (Answer ${callCtx.remoteUri})")
 
-        if (remoteSdp != null) {
-            rtp.start(remoteSdp.remoteIp, remoteSdp.audioPort)
+        if (remoteSdp != null && remoteSdp.remoteIp != "0.0.0.0" && remoteSdp.audioPort > 0) {
+            rtp.start(remoteSdp.remoteIp, remoteSdp.audioPort, remoteSdp.codecPayloadType)
+            logSip(
+                "RTP",
+                accountCtx.account.accountName,
+                "Media active -> ${remoteSdp.remoteIp}:${remoteSdp.audioPort} (PT=${remoteSdp.codecPayloadType} ${remoteSdp.codecName})",
+                "Local RTP port=${rtp.localPort}, Advertised=${rtpPublicIp}:${rtpPublicPort}"
+            )
         }
 
         val updated = callCtx.session.copy(
@@ -502,15 +567,17 @@ class KotlinSipEngine : SipEngine {
                     val bye = SipMessageCodec.buildInDialogRequest(
                         method = "BYE",
                         account = accountCtx.account,
-                        targetUri = callCtx.remoteUri,
+                        targetUri = callCtx.remoteTargetUri,
                         localIp = accountCtx.localIp,
                         localPort = accountCtx.localPort,
                         callId = callCtx.sipCallId,
                         cseq = accountCtx.cseq.getAndIncrement(),
                         fromTag = callCtx.fromTag,
-                        toTag = callCtx.toTag
+                        toTag = callCtx.toTag,
+                        routeHeaders = callCtx.routeSet,
+                        toUri = callCtx.remoteUri
                     )
-                    accountCtx.sendRaw(bye, "BYE ${callCtx.remoteUri}")
+                    accountCtx.sendRaw(bye, "BYE ${callCtx.remoteTargetUri}")
                 }
                 else -> Unit
             }
@@ -530,25 +597,29 @@ class KotlinSipEngine : SipEngine {
         val rtp = callCtx.rtpSession ?: return@withContext
         rtp.setHold(hold)
 
+        val rtpIp = callCtx.rtpAdvertisedIp.ifBlank { accountCtx.localIp }
+        val rtpPort = if (callCtx.rtpAdvertisedPort > 0) callCtx.rtpAdvertisedPort else rtp.localPort
         val sdp = SipMessageCodec.buildSdpOffer(
-            localIp = accountCtx.localIp,
-            audioRtpPort = rtp.localPort,
+            localIp = rtpIp,
+            audioRtpPort = rtpPort,
             audioCodecs = accountCtx.account.audioCodecs,
             includeVideo = callCtx.session.isVideoCall,
-            videoRtpPort = if (callCtx.session.isVideoCall) rtp.localPort + 2 else 0,
+            videoRtpPort = if (callCtx.session.isVideoCall) rtpPort + 2 else 0,
             videoCodecs = accountCtx.account.videoCodecs,
             onHold = hold
         )
         val reInvite = SipMessageCodec.buildReInvite(
             account = accountCtx.account,
-            targetUri = callCtx.remoteUri,
+            targetUri = callCtx.remoteTargetUri,
             localIp = accountCtx.localIp,
             localPort = accountCtx.localPort,
             callId = callCtx.sipCallId,
             cseq = accountCtx.cseq.getAndIncrement(),
             fromTag = callCtx.fromTag,
             toTag = callCtx.toTag,
-            sdpBody = sdp
+            sdpBody = sdp,
+            routeHeaders = callCtx.routeSet,
+            toUri = callCtx.remoteUri
         )
         accountCtx.sendRaw(reInvite, if (hold) "re-INVITE (Hold)" else "re-INVITE (Resume)")
 
@@ -570,7 +641,7 @@ class KotlinSipEngine : SipEngine {
         val infoMsg = SipMessageCodec.buildInDialogRequest(
             method = "INFO",
             account = accountCtx.account,
-            targetUri = callCtx.remoteUri,
+            targetUri = callCtx.remoteTargetUri,
             localIp = accountCtx.localIp,
             localPort = accountCtx.localPort,
             callId = callCtx.sipCallId,
@@ -578,7 +649,9 @@ class KotlinSipEngine : SipEngine {
             fromTag = callCtx.fromTag,
             toTag = callCtx.toTag,
             contentType = "application/dtmf-relay",
-            body = "Signal=$digit\r\nDuration=160\r\n"
+            body = "Signal=$digit\r\nDuration=160\r\n",
+            routeHeaders = callCtx.routeSet,
+            toUri = callCtx.remoteUri
         )
         runCatching { accountCtx.sendRaw(infoMsg, "INFO DTMF '$digit'") }
         Unit
@@ -594,7 +667,7 @@ class KotlinSipEngine : SipEngine {
             val refer = SipMessageCodec.buildInDialogRequest(
                 method = "REFER",
                 account = accountCtx.account,
-                targetUri = callCtx.remoteUri,
+                targetUri = callCtx.remoteTargetUri,
                 localIp = accountCtx.localIp,
                 localPort = accountCtx.localPort,
                 callId = callCtx.sipCallId,
@@ -604,7 +677,9 @@ class KotlinSipEngine : SipEngine {
                 extraHeaders = listOf(
                     "Refer-To: <$normalizedTarget>",
                     "Referred-By: <${accountCtx.account.aorUri}>"
-                )
+                ),
+                routeHeaders = callCtx.routeSet,
+                toUri = callCtx.remoteUri
             )
             return@withContext runCatching {
                 accountCtx.sendRaw(refer, "REFER (Blind Transfer -> $normalizedTarget)")
@@ -884,7 +959,10 @@ class KotlinSipEngine : SipEngine {
                             expiresSec = ctx.account.registrationExpirySec,
                             authHeader = authHeader
                         )
-                        ctx.sendRaw(retry, "REGISTER (Auth Retry #${ctx.registerAuthAttempts})")
+                        ctx.sendRaw(
+                            retry,
+                            "REGISTER (Auth #${ctx.registerAuthAttempts}, u=${ctx.account.effectiveAuthUsername}, uri=$digestUri, pwdLen=${ctx.password.length})"
+                        )
                     } else {
                         updateAccountState(
                             ctx.account.id,
@@ -923,6 +1001,75 @@ class KotlinSipEngine : SipEngine {
                             expiresSec = ctx.account.registrationExpirySec
                         )
                         ctx.sendRaw(realmReg, "REGISTER ${ctx.account.aorUri} (Realm fallback)")
+                        return
+                    }
+
+                    if (ctx.password.isNotBlank() &&
+                        ctx.sentAuthHeader &&
+                        !ctx.triedUserAtRealmOrigDomain &&
+                        !realm.isNullOrBlank() &&
+                        ctx.account.authUsername.isBlank() &&
+                        !ctx.account.username.contains("@")
+                    ) {
+                        ctx.triedUserAtRealmOrigDomain = true
+                        ctx.registerAuthAttempts = 0
+                        ctx.sentAuthHeader = false
+                        ctx.regCallId = SipMessageCodec.newCallId(ctx.localIp)
+                        ctx.regFromTag = SipMessageCodec.newTag()
+                        ctx.account = ctx.account.copy(
+                            domain = ctx.originalDomain,
+                            authUsername = "${ctx.account.username}@$realm"
+                        )
+                        updateAccountState(
+                            ctx.account.id,
+                            RegistrationStatus.REGISTERING,
+                            "Retrying auth as ${ctx.account.authUsername}…"
+                        )
+                        val authUserReg = SipMessageCodec.buildRegister(
+                            account = ctx.account,
+                            localIp = ctx.localIp,
+                            localPort = ctx.localPort,
+                            callId = ctx.regCallId,
+                            cseq = ctx.cseq.getAndIncrement(),
+                            fromTag = ctx.regFromTag,
+                            expiresSec = ctx.account.registrationExpirySec
+                        )
+                        ctx.sendRaw(authUserReg, "REGISTER ${ctx.account.aorUri} (Auth user@realm)")
+                        return
+                    }
+
+                    if (ctx.password.isNotBlank() &&
+                        ctx.sentAuthHeader &&
+                        !ctx.triedUserAtRealmRealmDomain &&
+                        !realm.isNullOrBlank() &&
+                        !realm.equals(ctx.originalDomain, ignoreCase = true) &&
+                        ctx.account.outboundProxy.isBlank() &&
+                        !ctx.account.username.contains("@")
+                    ) {
+                        ctx.triedUserAtRealmRealmDomain = true
+                        ctx.registerAuthAttempts = 0
+                        ctx.sentAuthHeader = false
+                        ctx.regCallId = SipMessageCodec.newCallId(ctx.localIp)
+                        ctx.regFromTag = SipMessageCodec.newTag()
+                        ctx.account = ctx.account.copy(
+                            domain = realm,
+                            authUsername = "${ctx.account.username}@$realm"
+                        )
+                        updateAccountState(
+                            ctx.account.id,
+                            RegistrationStatus.REGISTERING,
+                            "Retrying realm $realm as ${ctx.account.authUsername}…"
+                        )
+                        val realmAuthUserReg = SipMessageCodec.buildRegister(
+                            account = ctx.account,
+                            localIp = ctx.localIp,
+                            localPort = ctx.localPort,
+                            callId = ctx.regCallId,
+                            cseq = ctx.cseq.getAndIncrement(),
+                            fromTag = ctx.regFromTag,
+                            expiresSec = ctx.account.registrationExpirySec
+                        )
+                        ctx.sendRaw(realmAuthUserReg, "REGISTER ${ctx.account.aorUri} (Realm+Auth fallback)")
                         return
                     }
 
@@ -968,8 +1115,18 @@ class KotlinSipEngine : SipEngine {
                 180, 183 -> {
                     if (resp.statusCode == 183 && resp.body.isNotBlank()) {
                         val earlySdp = SipMessageCodec.parseSdp(resp.body)
-                        if (earlySdp != null) {
-                            callCtx.rtpSession?.start(earlySdp.remoteIp, earlySdp.audioPort)
+                        if (earlySdp != null && earlySdp.remoteIp != "0.0.0.0" && earlySdp.audioPort > 0) {
+                            callCtx.rtpSession?.start(
+                                earlySdp.remoteIp,
+                                earlySdp.audioPort,
+                                earlySdp.codecPayloadType
+                            )
+                            logSip(
+                                "RTP",
+                                ctx.account.accountName,
+                                "Early media (183) -> ${earlySdp.remoteIp}:${earlySdp.audioPort} (PT=${earlySdp.codecPayloadType})",
+                                "Local RTP port=${callCtx.rtpSession?.localPort}, Advertised=${callCtx.rtpAdvertisedIp}:${callCtx.rtpAdvertisedPort}"
+                            )
                         }
                     }
                     callCtx.session = callCtx.session.copy(
@@ -979,22 +1136,45 @@ class KotlinSipEngine : SipEngine {
                     if (_activeCall.value?.callId == callCtx.callId) _activeCall.value = callCtx.session
                 }
                 200 -> {
+                    SipMessageCodec.extractUri(resp.header("Contact"))?.let { contactUri ->
+                        callCtx.remoteTargetUri = contactUri
+                    }
+                    val recordRoutes = resp.allHeaders("record-route")
+                        .flatMap { it.split(",") }
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .reversed()
+                    if (recordRoutes.isNotEmpty()) {
+                        callCtx.routeSet = recordRoutes
+                    }
                     val cseqNum = cseqHeader.substringBefore(" ").toIntOrNull() ?: callCtx.inviteCseq
                     val ack = SipMessageCodec.buildAck(
                         account = ctx.account,
-                        targetUri = callCtx.remoteUri,
+                        targetUri = callCtx.remoteTargetUri,
                         localIp = ctx.localIp,
                         localPort = ctx.localPort,
                         callId = callCtx.sipCallId,
                         cseq = cseqNum,
                         fromTag = callCtx.fromTag,
-                        toTag = callCtx.toTag
+                        toTag = callCtx.toTag,
+                        routeHeaders = callCtx.routeSet,
+                        toUri = callCtx.remoteUri
                     )
-                    ctx.sendRaw(ack, "ACK ${callCtx.remoteUri}")
+                    ctx.sendRaw(ack, "ACK ${callCtx.remoteTargetUri}")
 
                     val remoteSdp = SipMessageCodec.parseSdp(resp.body)
-                    if (remoteSdp != null) {
-                        callCtx.rtpSession?.start(remoteSdp.remoteIp, remoteSdp.audioPort)
+                    if (remoteSdp != null && remoteSdp.remoteIp != "0.0.0.0" && remoteSdp.audioPort > 0) {
+                        callCtx.rtpSession?.start(
+                            remoteSdp.remoteIp,
+                            remoteSdp.audioPort,
+                            remoteSdp.codecPayloadType
+                        )
+                        logSip(
+                            "RTP",
+                            ctx.account.accountName,
+                            "Media connected -> ${remoteSdp.remoteIp}:${remoteSdp.audioPort} (PT=${remoteSdp.codecPayloadType} ${remoteSdp.codecName})",
+                            "Local RTP port=${callCtx.rtpSession?.localPort}, Advertised=${callCtx.rtpAdvertisedIp}:${callCtx.rtpAdvertisedPort}"
+                        )
                     }
                     callCtx.session = callCtx.session.copy(
                         state = CallState.CONNECTED,
@@ -1005,6 +1185,13 @@ class KotlinSipEngine : SipEngine {
                     if (_activeCall.value?.callId == callCtx.callId) _activeCall.value = callCtx.session
                 }
                 401, 407 -> {
+                    if (ctx.account.transport == SipTransport.UDP) {
+                        val via = resp.header("Via").orEmpty()
+                        val receivedIp = Regex("""received=([0-9a-fA-F.:]+)""").find(via)?.groupValues?.getOrNull(1)
+                        val rportVal = Regex("""rport=(\d+)""").find(via)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                        if (!receivedIp.isNullOrBlank()) ctx.localIp = receivedIp
+                        if (rportVal != null && rportVal > 0) ctx.localPort = rportVal
+                    }
                     val challenge = SipMessageCodec.parseChallenge(resp)
                     if (challenge != null && !callCtx.authRetried) {
                         callCtx.authRetried = true
@@ -1029,12 +1216,14 @@ class KotlinSipEngine : SipEngine {
                             digestUri = callCtx.remoteUri
                         )
                         val rtp = callCtx.rtpSession ?: return
+                        val rtpIp = callCtx.rtpAdvertisedIp.ifBlank { ctx.localIp }
+                        val rtpPort = if (callCtx.rtpAdvertisedPort > 0) callCtx.rtpAdvertisedPort else rtp.localPort
                         val sdp = SipMessageCodec.buildSdpOffer(
-                            localIp = ctx.localIp,
-                            audioRtpPort = rtp.localPort,
+                            localIp = rtpIp,
+                            audioRtpPort = rtpPort,
                             audioCodecs = ctx.account.audioCodecs,
                             includeVideo = callCtx.session.isVideoCall,
-                            videoRtpPort = if (callCtx.session.isVideoCall) rtp.localPort + 2 else 0,
+                            videoRtpPort = if (callCtx.session.isVideoCall) rtpPort + 2 else 0,
                             videoCodecs = ctx.account.videoCodecs
                         )
                         val newCseq = ctx.cseq.getAndIncrement()
@@ -1079,11 +1268,31 @@ class KotlinSipEngine : SipEngine {
             "INVITE" -> {
                 val existing = activeCallContexts.values.firstOrNull { it.sipCallId == sipCallId }
                 if (existing != null) {
-                    // Re-INVITE (hold/resume or codec update)
+                    // Re-INVITE (hold/resume or media update)
                     val sdp = SipMessageCodec.parseSdp(req.body)
+                    if (sdp != null && sdp.remoteIp != "0.0.0.0" && sdp.audioPort > 0) {
+                        existing.rtpSession?.updateRemote(sdp.remoteIp, sdp.audioPort, sdp.codecPayloadType)
+                    }
                     if (sdp != null) {
-                        existing.rtpSession?.updateRemote(sdp.remoteIp, sdp.audioPort)
                         existing.rtpSession?.setHold(sdp.isSendOnly)
+                    }
+                    val answerSdp = existing.rtpSession?.let { rtp ->
+                        val rtpIp = existing.rtpAdvertisedIp.ifBlank { ctx.localIp }
+                        val rtpPort = if (existing.rtpAdvertisedPort > 0) existing.rtpAdvertisedPort else rtp.localPort
+                        val codecs = if (sdp != null) {
+                            listOf(if (sdp.codecPayloadType == 8) "PCMA" else "PCMU")
+                        } else {
+                            ctx.account.audioCodecs
+                        }
+                        SipMessageCodec.buildSdpOffer(
+                            localIp = rtpIp,
+                            audioRtpPort = rtpPort,
+                            audioCodecs = codecs,
+                            includeVideo = existing.session.isVideoCall && sdp?.videoPort != null,
+                            videoRtpPort = if (existing.session.isVideoCall) rtpPort + 2 else 0,
+                            videoCodecs = ctx.account.videoCodecs,
+                            onHold = sdp?.isSendOnly == true
+                        )
                     }
                     val ok = SipMessageCodec.buildResponse(
                         request = req,
@@ -1093,7 +1302,8 @@ class KotlinSipEngine : SipEngine {
                         localPort = ctx.localPort,
                         transport = ctx.account.transport,
                         toTag = existing.toTag,
-                        contactUser = ctx.account.username
+                        contactUser = ctx.account.username,
+                        sdpBody = answerSdp
                     )
                     ctx.sendRaw(ok, "200 OK (re-INVITE)")
                     return
@@ -1102,6 +1312,11 @@ class KotlinSipEngine : SipEngine {
                 // New incoming call
                 val fromHeader = req.header("From")
                 val remoteUri = SipMessageCodec.extractUri(fromHeader) ?: req.requestUri
+                val contactTarget = SipMessageCodec.extractUri(req.header("Contact")) ?: remoteUri
+                val routeHeaders = req.allHeaders("record-route")
+                    .flatMap { it.split(",") }
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
                 val displayName = SipMessageCodec.extractDisplayName(fromHeader)
                 val remoteSdp = SipMessageCodec.parseSdp(req.body)
                 val isVideo = remoteSdp?.videoPort != null
@@ -1137,6 +1352,8 @@ class KotlinSipEngine : SipEngine {
                     sipCallId = sipCallId,
                     accountId = ctx.account.id,
                     remoteUri = remoteUri,
+                    remoteTargetUri = contactTarget,
+                    routeSet = routeHeaders,
                     fromTag = SipMessageCodec.extractTag(fromHeader).orEmpty(),
                     toTag = toTag,
                     pendingIncomingInvite = req,

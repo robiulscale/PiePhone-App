@@ -41,8 +41,9 @@ class SimCallRecorder {
         ).coerceAtLeast(BUFFER_SAMPLES * 4)
 
         val sources = listOf(
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-            MediaRecorder.AudioSource.MIC
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.DEFAULT
         )
 
         var initialized: AudioRecord? = null
@@ -57,11 +58,16 @@ class SimCallRecorder {
                 )
             }.getOrNull()
             if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
-                initialized = candidate
-                break
-            } else {
-                runCatching { candidate?.release() }
+                val started = runCatching {
+                    candidate.startRecording()
+                    candidate.recordingState == AudioRecord.RECORDSTATE_RECORDING
+                }.getOrDefault(false)
+                if (started) {
+                    initialized = candidate
+                    break
+                }
             }
+            runCatching { candidate?.release() }
         }
 
         val rec = initialized ?: error("Microphone AudioRecord unavailable for SIM call recording")
@@ -73,9 +79,8 @@ class SimCallRecorder {
         outputFile = destFile
         audioRecord = rec
         running.set(true)
-        rec.startRecording()
 
-        writerThread = thread(name = "MySoftphone-SimRec", isDaemon = true) {
+        writerThread = thread(name = "PIPhone-SimRec", isDaemon = true) {
             var writtenBytes = 0L
             val pcmBuf = ShortArray(BUFFER_SAMPLES)
             val byteBuf = ByteArray(BUFFER_SAMPLES * 2)

@@ -1,5 +1,10 @@
 package com.example.ui.settings
 
+import android.content.Intent
+import android.net.Uri
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,17 +21,19 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Security
@@ -46,8 +53,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.graphics.Color
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,11 +61,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.R
 import com.example.core.model.AccountRuntimeState
 import com.example.core.model.RecordingItem
 import com.example.core.model.RegistrationStatus
@@ -72,6 +84,11 @@ import com.example.ui.components.RegistrationStatusPill
 import com.example.ui.components.formatCallTimestamp
 import com.example.ui.theme.EmeraldCall
 import com.example.ui.theme.JetBrainsMono
+import com.example.ui.theme.LiquidGlassCard
+import com.example.ui.theme.LiquidGlassCircleButton
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.glassBorderBrush
+import com.example.ui.theme.glassContainerColor
 
 @Composable
 fun SettingsScreen(
@@ -82,12 +99,8 @@ fun SettingsScreen(
     playingRecordingPath: String?,
     diagnosticLogs: List<SipDiagnosticLog>,
     isKeystoreReady: Boolean,
-    isAnalyticsEnabled: Boolean = false,
-    isAnalyticsMeasurementConfigured: Boolean = false,
-    isDefaultDialer: Boolean,
     onNavigateBack: () -> Unit,
     onOpenAccounts: () -> Unit,
-    onRequestDefaultDialer: () -> Unit,
     onUpdateSettings: ((SoftphoneSettings) -> SoftphoneSettings) -> Unit,
     onRefreshRecordings: () -> Unit,
     onTogglePlayRecording: (RecordingItem) -> Unit,
@@ -97,6 +110,20 @@ fun SettingsScreen(
     onClearDiagnostics: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
+    fun openExternalUrl(url: String) {
+        val opened = runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }.isSuccess
+        if (!opened) {
+            runCatching { uriHandler.openUri(url) }
+        }
+    }
+
     var showRecordingsDialog by remember { mutableStateOf(false) }
     var showDiagnosticsDialog by remember { mutableStateOf(false) }
     var showSetupGuideDialog by remember { mutableStateOf(false) }
@@ -120,35 +147,35 @@ fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
+                LiquidGlassCircleButton(
+                    size = 44.dp,
                     onClick = onNavigateBack,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("settings_back_button")
+                    modifier = Modifier.testTag("settings_back_button")
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back"
+                        contentDescription = "Back",
+                        modifier = Modifier.size(20.dp)
                     )
                 }
-                Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(12.dp))
                 Text(
                     text = "Settings",
-                    style = MaterialTheme.typography.headlineMedium
+                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.SemiBold)
                 )
             }
 
-            // SIP Accounts & Balance Card (moved inside Settings)
+            // SIP Accounts & Balance Card
             val defaultAcc = accounts.firstOrNull { it.isDefaultOutgoing } ?: accounts.firstOrNull()
             val defaultState = defaultAcc?.let { accountStates[it.id] }
-            Card(
+            LiquidGlassCard(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onOpenAccounts)
                     .testTag("settings_open_accounts_card"),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                )
+                accentOverlay = MaterialTheme.colorScheme.primary.copy(
+                    alpha = if (LocalIsDarkTheme.current) 0.18f else 0.10f
+                ),
+                onClick = onOpenAccounts
             ) {
                 Row(
                     modifier = Modifier
@@ -166,13 +193,13 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "SIP Accounts & Balance",
-                            style = MaterialTheme.typography.titleMedium
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
                         )
                         Text(
                             text = if (defaultAcc != null) {
                                 "${defaultAcc.accountName} (${accounts.size} total)"
                             } else {
-                                "Tap to add or manage SIP accounts"
+                                "Tap to add SIP account or view balance"
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -196,6 +223,13 @@ fun SettingsScreen(
                                     color = EmeraldCall
                                 )
                             }
+                        } else if (defaultAcc != null) {
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = "Tap to check balance in Portal / API",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = EmeraldCall
+                            )
                         }
                     }
                     if (defaultAcc != null) {
@@ -209,79 +243,6 @@ fun SettingsScreen(
                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                         contentDescription = "Open SIP Accounts"
                     )
-                }
-            }
-
-            // Primary Phone App (Default Dialer) Card
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("settings_default_dialer_card"),
-                colors = CardDefaults.cardColors(
-                    containerColor = if (isDefaultDialer) {
-                        EmeraldCall.copy(alpha = 0.14f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                    }
-                )
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.PhoneAndroid,
-                            contentDescription = null,
-                            tint = if (isDefaultDialer) EmeraldCall else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(28.dp)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Primary Phone App (Default Dialer)",
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            Text(
-                                text = if (isDefaultDialer) {
-                                    "Active • Online calls via SIP, offline calls via SIM"
-                                } else {
-                                    "Set as default phone app to handle incoming & outgoing SIM calls"
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (isDefaultDialer) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = EmeraldCall
-                            ) {
-                                Text(
-                                    text = "Default",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = Color.White,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                    }
-                    if (!isDefaultDialer) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Button(
-                            onClick = onRequestDefaultDialer,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("request_default_dialer_button")
-                        ) {
-                            Text("Set as Default Dialer")
-                        }
-                    }
                 }
             }
 
@@ -351,7 +312,7 @@ fun SettingsScreen(
             SettingsSectionCard(title = "Call Recording") {
                 SettingsSwitchRow(
                     title = "Auto-Record Answered Calls",
-                    subtitle = "Automatically record when calls connect & save to Recordings/MySoftphone",
+                    subtitle = "Automatically record when calls connect & save to Recordings/PI Phone",
                     checked = settings.recordingEnabled,
                     onCheckedChange = { v -> onUpdateSettings { it.copy(recordingEnabled = v) } }
                 )
@@ -467,22 +428,30 @@ fun SettingsScreen(
                         Text("Clear Secrets", color = MaterialTheme.colorScheme.error)
                     }
                 }
-                Text(
-                    text = when {
-                        isAnalyticsEnabled && isAnalyticsMeasurementConfigured ->
-                            "Google Analytics (Firebase): Active • Tracking active users & call usage"
-                        isAnalyticsEnabled ->
-                            "Firebase linked (ai-studio-applet-webapp-2030a) • Enable Google Analytics in Firebase Console > Analytics to see user stats"
-                        else ->
-                            "Google Analytics (Firebase): Waiting for Play Services"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+            }
+
+            // Developer
+            SettingsSectionCard(title = "Developer") {
+                DeveloperLinkRow(
+                    iconRes = R.drawable.ic_dev_facebook,
+                    title = "Facebook",
+                    testTag = "developer_facebook_link",
+                    onClick = { openExternalUrl("https://www.facebook.com/robiul.scale") }
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 4.dp),
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+                )
+                DeveloperLinkRow(
+                    iconRes = R.drawable.ic_dev_whatsapp,
+                    title = "WhatsApp",
+                    testTag = "developer_whatsapp_link",
+                    onClick = { openExternalUrl("http://wa.me/@robiul.scale") }
                 )
             }
 
             Text(
-                text = "MySoftphone v1.0 • RFC 3261 SIP/SDP/STUN/RTP Engine",
+                text = "PI Phone v1.0 • RFC 3261 SIP/SDP/STUN/RTP Engine",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = 8.dp)
@@ -495,12 +464,14 @@ fun SettingsScreen(
             onDismissRequest = { showRecordingsDialog = false },
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
-            Card(
+            Surface(
                 modifier = Modifier
                     .fillMaxWidth(0.94f)
                     .widthIn(max = 560.dp)
                     .height(480.dp),
-                shape = MaterialTheme.shapes.large
+                shape = MaterialTheme.shapes.large,
+                color = glassContainerColor(elevated = true, alphaBoost = 0.16f),
+                border = BorderStroke(1.dp, glassBorderBrush())
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(
@@ -518,7 +489,7 @@ fun SettingsScreen(
                     if (recordings.isEmpty()) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text(
-                                text = "No call recordings yet. Answered calls auto-record into Recordings/MySoftphone.",
+                                text = "No call recordings yet. Answered calls auto-record into Recordings/PI Phone.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -642,7 +613,7 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        "1. SIP Engine: MySoftphone includes a real Kotlin RFC 3261 SIP/SDP/STUN/RTP (PCMU/PCMA) engine. For Opus/VP8/SRTP hardware offload, swap SipEngine with a PJSUA2 JNI adapter built via Android NDK + OpenSSL.",
+                        "1. SIP Engine: PI Phone includes a real Kotlin RFC 3261 SIP/SDP/STUN/RTP (PCMU/PCMA) engine. For Opus/VP8/SRTP hardware offload, swap SipEngine with a PJSUA2 JNI adapter built via Android NDK + OpenSSL.",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Text(
@@ -667,16 +638,14 @@ private fun SettingsSectionCard(
     title: String,
     content: @Composable () -> Unit
 ) {
-    Card(
+    LiquidGlassCard(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
-        )
+        shape = RoundedCornerShape(24.dp)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.primary
             )
             Spacer(modifier = Modifier.height(10.dp))
@@ -709,5 +678,46 @@ private fun SettingsSwitchRow(
         }
         Spacer(modifier = Modifier.width(8.dp))
         Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun DeveloperLinkRow(
+    @DrawableRes iconRes: Int,
+    title: String,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 10.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Image(
+            painter = painterResource(id = iconRes),
+            contentDescription = title,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+            contentDescription = "Open $title link",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp)
+        )
     }
 }

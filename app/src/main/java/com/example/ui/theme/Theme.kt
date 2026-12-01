@@ -8,16 +8,20 @@ import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import com.example.core.model.ThemeMode
 
+val LocalIsDarkTheme = staticCompositionLocalOf { false }
+
 private val DarkColors = darkColorScheme(
     primary = CyanPrimary,
-    onPrimary = Color(0xFF042136),
+    onPrimary = Color.White,
     primaryContainer = CyanPrimaryContainer,
     onPrimaryContainer = Color(0xFFE0F2FE),
     secondary = EmeraldCall,
@@ -46,7 +50,7 @@ private val LightColors = lightColorScheme(
     primary = SkyPrimary,
     onPrimary = Color.White,
     primaryContainer = SkyPrimaryContainer,
-    onPrimaryContainer = Color(0xFF082F49),
+    onPrimaryContainer = Color(0xFF002B5C),
     secondary = EmeraldLight,
     onSecondary = Color.White,
     secondaryContainer = EmeraldLightContainer,
@@ -63,19 +67,20 @@ private val LightColors = lightColorScheme(
     onSurface = TextPrimaryLight,
     surfaceVariant = MistSurfaceVariant,
     onSurfaceVariant = TextSecondaryLight,
+    surfaceContainerHigh = Color(0xFFF8FAFF),
     outline = LightOutline
 )
 
 private val SoftphoneShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(24.dp),
-    extraLarge = RoundedCornerShape(32.dp)
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(20.dp),
+    large = RoundedCornerShape(26.dp),
+    extraLarge = RoundedCornerShape(34.dp)
 )
 
 @Composable
 fun MySoftphoneTheme(
-    themeMode: ThemeMode = ThemeMode.DARK,
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
     content: @Composable () -> Unit
 ) {
     val isDark = when (themeMode) {
@@ -97,10 +102,12 @@ fun MySoftphoneTheme(
         }
     }
 
-    MaterialTheme(
-        colorScheme = colors,
-        typography = SoftphoneTypography,
-        shapes = SoftphoneShapes,
-        content = content
-    )
+    CompositionLocalProvider(LocalIsDarkTheme provides isDark) {
+        MaterialTheme(
+            colorScheme = colors,
+            typography = SoftphoneTypography,
+            shapes = SoftphoneShapes,
+            content = content
+        )
+    }
 }

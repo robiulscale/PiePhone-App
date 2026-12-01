@@ -1,7 +1,12 @@
 package com.example.data.repositories
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
+import android.provider.CallLog
 import android.provider.ContactsContract
+import androidx.core.content.ContextCompat
 import com.example.core.model.CallDirection
 import com.example.core.model.CallHistoryItem
 import com.example.core.model.CallOutcome
@@ -16,6 +21,8 @@ import com.example.data.database.FavoriteContactEntity
 import com.example.data.database.SettingsDataStore
 import com.example.data.database.SipAccountEntity
 import com.example.data.database.SoftphoneDao
+import com.example.telecom.SimCallManager
+import com.example.telecom.SimSlotOption
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -39,6 +46,12 @@ class SoftphoneRepository(
     val favoritesFlow: Flow<List<FavoriteContactEntity>> = dao.observeFavorites()
 
     val settingsFlow: Flow<SoftphoneSettings> = settingsDataStore.settingsFlow
+
+    val savedBalancesFlow: Flow<Map<Long, String>> = settingsDataStore.savedBalancesFlow
+
+    suspend fun saveAccountBalance(accountId: Long, balanceText: String) {
+        settingsDataStore.saveAccountBalance(accountId, balanceText)
+    }
 
     suspend fun getAccountsOnce(): List<SipAccount> = withContext(Dispatchers.IO) {
         dao.getAccountsOnce().map { it.toDomain() }
@@ -130,6 +143,175 @@ class SoftphoneRepository(
 
     suspend fun clearCallHistory() = withContext(Dispatchers.IO) {
         dao.clearCallHistory()
+    }
+
+    @SuppressLint("MissingPermission")
+    suspend fun loadDeviceCallLog(
+        simSlots: List<SimSlotOption> = emptyList(),
+        limit: Int = 250
+    ): List<CallHistoryItem> = withContext(Dispatchers.IO) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return@withContext emptyList()
+        }
+        val items = mutableListOf<CallHistoryItem>()
+        val projection = arrayOf(
+            CallLog.Calls._ID,
+            CallLog.Calls.NUMBER,
+            CallLog.Calls.CACHED_NAME,
+            CallLog.Calls.TYPE,
+            CallLog.Calls.DATE,
+            CallLog.Calls.DURATION,
+            CallLog.Calls.PHONE_ACCOUNT_ID
+        )
+        runCatching {
+            context.contentResolver.query(
+                CallLog.Calls.CONTENT_URI,
+                projection,
+                null,
+                null,
+                "${CallLog.Calls.DATE} DESC"
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(CallLog.Calls._ID)
+                val numIdx = cursor.getColumnIndex(CallLog.Calls.NUMBER)
+                val nameIdx = cursor.getColumnIndex(CallLog.Calls.CACHED_NAME)
+                val typeIdx = cursor.getColumnIndex(CallLog.Calls.TYPE)
+                val dateIdx = cursor.getColumnIndex(CallLog.Calls.DATE)
+                val durIdx = cursor.getColumnIndex(CallLog.Calls.DURATION)
+                val acctIdx = cursor.getColumnIndex(CallLog.Calls.PHONE_ACCOUNT_ID)
+
+                while (cursor.moveToNext() && items.size < limit) {
+                    val rawId = if (idIdx >= 0) cursor.getLong(idIdx) else continue
+                    val number = if (numIdx >= 0) cursor.getString(numIdx).orEmpty().trim() else ""
+                    val cachedName = if (nameIdx >= 0) cursor.getString(nameIdx)?.trim().orEmpty() else ""
+                    val callType = if (typeIdx >= 0) cursor.getInt(typeIdx) else CallLog.Calls.OUTGOING_TYPE
+                    val timestampMs = if (dateIdx >= 0) cursor.getLong(dateIdx) else 0L
+                    val durationSec = if (durIdx >= 0) cursor.getInt(durIdx).coerceAtLeast(0) else 0
+                    val phoneAccountId = if (acctIdx >= 0) cursor.getString(acctIdx).orEmpty().trim() else ""
+
+                    val (direction, outcome) = when (callType) {
+                        CallLog.Calls.INCOMING_TYPE -> CallDirection.INCOMING to CallOutcome.ANSWERED
+                        CallLog.Calls.OUTGOING_TYPE -> CallDirection.OUTGOING to CallOutcome.ANSWERED
+                        CallLog.Calls.MISSED_TYPE -> CallDirection.INCOMING to CallOutcome.MISSED
+                        CallLog.Calls.REJECTED_TYPE,
+                        CallLog.Calls.BLOCKED_TYPE -> CallDirection.INCOMING to CallOutcome.DECLINED
+                        else -> CallDirection.INCOMING to CallOutcome.ANSWERED
+                    }
+
+                    val matchedSlot = if (phoneAccountId.isNotBlank()) {
+                        simSlots.firstOrNull { slot ->
+                            slot.handle.id == phoneAccountId ||
+                                slot.handle.id.contains(phoneAccountId, ignoreCase = true) ||
+                                phoneAccountId.contains(slot.handle.id, ignoreCase = true)
+                        }
+                    } else null
+                    val simLabel = matchedSlot?.label ?: when {
+                        phoneAccountId.endsWith("2") -> "SIM 2"
+                        else -> "SIM 1"
+                    }
+
+                    val cleanNum = number.ifBlank { "Private Number" }
+                    val displayName = cachedName.ifBlank { cleanNum }
+
+                    items.add(
+                        CallHistoryItem(
+                            id = -(rawId + DEVICE_CALL_LOG_ID_OFFSET),
+                            accountId = SimCallManager.SIM_ACCOUNT_ID,
+                            accountName = simLabel,
+                            remoteNumberOrUri = if (number.isBlank()) cleanNum else "tel:$cleanNum",
+                            remoteDisplayName = displayName,
+                            direction = direction,
+                            outcome = outcome,
+                            isVideoCall = false,
+                            timestampMs = timestampMs,
+                            durationSec = durationSec
+                        )
+                    )
+                }
+            }
+        }
+        items
+    }
+
+    @SuppressLint("MissingPermission")
+    suspend fun insertSipCallToDeviceCallLog(item: CallHistoryItem): Boolean = withContext(Dispatchers.IO) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_CALL_LOG) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return@withContext false
+        }
+        val cleanNumber = item.remoteNumberOrUri
+            .removePrefix("tel:")
+            .removePrefix("sip:")
+            .removePrefix("sips:")
+            .substringBefore("@")
+            .substringBefore(";")
+            .trim()
+            .ifBlank { item.remoteDisplayName.trim() }
+        if (cleanNumber.isBlank()) return@withContext false
+
+        val callType = when (item.direction) {
+            CallDirection.OUTGOING -> CallLog.Calls.OUTGOING_TYPE
+            CallDirection.INCOMING -> when (item.outcome) {
+                CallOutcome.ANSWERED -> CallLog.Calls.INCOMING_TYPE
+                CallOutcome.MISSED, CallOutcome.FAILED -> CallLog.Calls.MISSED_TYPE
+                CallOutcome.DECLINED -> CallLog.Calls.REJECTED_TYPE
+            }
+        }
+        val values = android.content.ContentValues().apply {
+            put(CallLog.Calls.NUMBER, cleanNumber)
+            put(CallLog.Calls.TYPE, callType)
+            put(CallLog.Calls.DATE, item.timestampMs)
+            put(CallLog.Calls.DURATION, item.durationSec.toLong().coerceAtLeast(0L))
+            put(CallLog.Calls.NEW, if (item.outcome == CallOutcome.MISSED) 1 else 0)
+            if (item.remoteDisplayName.isNotBlank() && item.remoteDisplayName != cleanNumber) {
+                put(CallLog.Calls.CACHED_NAME, item.remoteDisplayName)
+            }
+        }
+        runCatching {
+            context.contentResolver.insert(CallLog.Calls.CONTENT_URI, values) != null
+        }.getOrDefault(false)
+    }
+
+    @SuppressLint("MissingPermission")
+    suspend fun deleteDeviceCallLogItem(syntheticId: Long): Boolean = withContext(Dispatchers.IO) {
+        if (syntheticId > -DEVICE_CALL_LOG_ID_OFFSET) return@withContext false
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_CALL_LOG) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return@withContext false
+        }
+        val rawId = -syntheticId - DEVICE_CALL_LOG_ID_OFFSET
+        runCatching {
+            val rows = context.contentResolver.delete(
+                CallLog.Calls.CONTENT_URI,
+                "${CallLog.Calls._ID} = ?",
+                arrayOf(rawId.toString())
+            )
+            rows > 0
+        }.getOrDefault(false)
+    }
+
+    @SuppressLint("MissingPermission")
+    suspend fun deleteDeviceCallLogByTimestamp(timestampMs: Long): Boolean = withContext(Dispatchers.IO) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_CALL_LOG) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return@withContext false
+        }
+        runCatching {
+            val rows = context.contentResolver.delete(
+                CallLog.Calls.CONTENT_URI,
+                "${CallLog.Calls.DATE} = ?",
+                arrayOf(timestampMs.toString())
+            )
+            rows > 0
+        }.getOrDefault(false)
+    }
+
+    companion object {
+        const val DEVICE_CALL_LOG_ID_OFFSET = 1_000_000L
     }
 
     suspend fun toggleFavorite(contact: DeviceContact) = withContext(Dispatchers.IO) {

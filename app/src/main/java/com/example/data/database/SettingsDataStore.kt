@@ -10,6 +10,7 @@ import com.example.core.model.SoftphoneSettings
 import com.example.core.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONObject
 
 private val Context.settingsDataStore by preferencesDataStore(name = "mysoftphone_settings")
 
@@ -31,11 +32,12 @@ class SettingsDataStore(private val context: Context) {
         val PUSH_GATEWAY_URL = stringPreferencesKey("push_gateway_url")
         val PUSH_DEVICE_TOKEN = stringPreferencesKey("push_device_token")
         val REDACT_LOGS = booleanPreferencesKey("redact_logs")
+        val SAVED_BALANCES_JSON = stringPreferencesKey("saved_balances_json")
     }
 
     val settingsFlow: Flow<SoftphoneSettings> = context.settingsDataStore.data.map { prefs ->
-        val themeStr = prefs[Keys.THEME_MODE] ?: ThemeMode.DARK.name
-        val theme = runCatching { ThemeMode.valueOf(themeStr) }.getOrDefault(ThemeMode.DARK)
+        val themeStr = prefs[Keys.THEME_MODE] ?: ThemeMode.SYSTEM.name
+        val theme = runCatching { ThemeMode.valueOf(themeStr) }.getOrDefault(ThemeMode.SYSTEM)
         SoftphoneSettings(
             themeMode = theme,
             echoCancellation = prefs[Keys.ECHO_CANCELLATION] ?: true,
@@ -59,8 +61,8 @@ class SettingsDataStore(private val context: Context) {
         context.settingsDataStore.edit { prefs ->
             val current = SoftphoneSettings(
                 themeMode = runCatching {
-                    ThemeMode.valueOf(prefs[Keys.THEME_MODE] ?: ThemeMode.DARK.name)
-                }.getOrDefault(ThemeMode.DARK),
+                    ThemeMode.valueOf(prefs[Keys.THEME_MODE] ?: ThemeMode.SYSTEM.name)
+                }.getOrDefault(ThemeMode.SYSTEM),
                 echoCancellation = prefs[Keys.ECHO_CANCELLATION] ?: true,
                 noiseSuppression = prefs[Keys.NOISE_SUPPRESSION] ?: true,
                 defaultSpeakerForVideo = prefs[Keys.DEFAULT_SPEAKER_VIDEO] ?: true,
@@ -93,5 +95,37 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.PUSH_DEVICE_TOKEN] = updated.pushDeviceToken
             prefs[Keys.REDACT_LOGS] = updated.redactSensitiveLogs
         }
+    }
+
+    val savedBalancesFlow: Flow<Map<Long, String>> = context.settingsDataStore.data.map { prefs ->
+        parseBalancesJson(prefs[Keys.SAVED_BALANCES_JSON])
+    }
+
+    suspend fun saveAccountBalance(accountId: Long, balanceText: String) {
+        val clean = balanceText.trim()
+        if (clean.isBlank()) return
+        context.settingsDataStore.edit { prefs ->
+            val current = parseBalancesJson(prefs[Keys.SAVED_BALANCES_JSON]).toMutableMap()
+            current[accountId] = clean
+            val json = JSONObject()
+            current.forEach { (id, value) -> json.put(id.toString(), value) }
+            prefs[Keys.SAVED_BALANCES_JSON] = json.toString()
+        }
+    }
+
+    private fun parseBalancesJson(raw: String?): Map<Long, String> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val json = JSONObject(raw)
+            buildMap {
+                val keys = json.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val id = key.toLongOrNull() ?: continue
+                    val value = json.optString(key).trim()
+                    if (value.isNotBlank()) put(id, value)
+                }
+            }
+        }.getOrDefault(emptyMap())
     }
 }

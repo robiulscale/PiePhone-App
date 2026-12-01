@@ -2,6 +2,10 @@ package com.example.ui.history
 
 import android.text.format.DateUtils
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -35,9 +40,9 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -57,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import com.example.core.model.CallDirection
 import com.example.core.model.CallHistoryItem
 import com.example.core.model.CallOutcome
+import com.example.core.model.DeviceContact
 import com.example.telecom.SimCallManager
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.SimNumberBadge
@@ -64,14 +70,17 @@ import com.example.ui.components.formatDurationSeconds
 import com.example.ui.theme.CoralDanger
 import com.example.ui.theme.CyanPrimary
 import com.example.ui.theme.EmeraldCall
+import com.example.ui.theme.GroupedGlassItemBox
 import com.example.ui.theme.JetBrainsMono
+import com.example.ui.theme.LiquidGlassCard
+import com.example.ui.theme.LiquidGlassCircleButton
 import com.example.ui.theme.SimOneBlue
 import com.example.ui.theme.SimTwoPurple
+import com.example.ui.theme.glassContainerColor
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
-import kotlin.math.abs
 
 private enum class HistoryFilter(val label: String) {
     ALL("All calls"),
@@ -82,10 +91,20 @@ private enum class HistoryFilter(val label: String) {
     SIM("SIM calls")
 }
 
+private data class ResolvedHistoryEntry(
+    val item: CallHistoryItem,
+    val displayName: String,
+    val cleanNumber: String,
+    val timeText: String
+)
+
 @Composable
 fun HistoryScreen(
     history: List<CallHistoryItem>,
+    contacts: List<DeviceContact>,
     isDefaultDialer: Boolean,
+    hasCallLogPermission: Boolean = true,
+    onRequestCallLogPermission: () -> Unit = {},
     onCallClick: (String) -> Unit,
     onLoadToDialer: (String) -> Unit,
     onDeleteItem: (Long) -> Unit,
@@ -102,9 +121,54 @@ fun HistoryScreen(
     var showMoreMenu by remember { mutableStateOf(false) }
     var expandedId by remember { mutableStateOf<Long?>(null) }
 
-    val filtered = remember(history, filter, query) {
+    val contactLookupByTail = remember(contacts) {
+        buildMap {
+            contacts.forEach { contact ->
+                contact.phoneNumbers.forEach { raw ->
+                    val digits = raw.filter { it.isDigit() }
+                    if (digits.length >= 7) {
+                        put(digits.takeLast(10), contact.displayName)
+                        put(digits.takeLast(7), contact.displayName)
+                    } else if (digits.length >= 3) {
+                        put(digits, contact.displayName)
+                    }
+                }
+            }
+        }
+    }
+
+    val resolvedAll = remember(history, contactLookupByTail) {
+        val timeFormatter = SimpleDateFormat("h:mm a", Locale.getDefault())
+        history.map { item ->
+            val rawNum = extractCleanRecentsNumber(item.remoteNumberOrUri)
+            val currentName = item.remoteDisplayName.trim()
+            val looksLikeNumber = currentName.isBlank() ||
+                currentName == rawNum ||
+                currentName == item.remoteNumberOrUri.trim() ||
+                currentName.equals("Unknown", ignoreCase = true) ||
+                currentName.all { it.isDigit() || it in "+-() ." }
+            val resolvedName = if (!looksLikeNumber) {
+                currentName
+            } else {
+                val digits = rawNum.filter { it.isDigit() }
+                contactLookupByTail[digits.takeLast(10)]
+                    ?: contactLookupByTail[digits.takeLast(7)]
+                    ?: contactLookupByTail[digits]
+                    ?: rawNum.ifBlank { currentName }
+            }
+            ResolvedHistoryEntry(
+                item = item,
+                displayName = resolvedName,
+                cleanNumber = rawNum,
+                timeText = timeFormatter.format(Date(item.timestampMs)).lowercase()
+            )
+        }
+    }
+
+    val filtered = remember(resolvedAll, filter, query) {
         val q = query.trim().lowercase()
-        history.filter { item ->
+        resolvedAll.filter { entry ->
+            val item = entry.item
             val isSim = item.accountId == SimCallManager.SIM_ACCOUNT_ID
             val matchesFilter = when (filter) {
                 HistoryFilter.ALL -> true
@@ -115,21 +179,40 @@ fun HistoryScreen(
                 HistoryFilter.SIM -> isSim
             }
             val matchesQuery = q.isEmpty() ||
+                entry.displayName.lowercase().contains(q) ||
+                entry.cleanNumber.lowercase().contains(q) ||
                 item.remoteDisplayName.lowercase().contains(q) ||
-                item.remoteNumberOrUri.lowercase().contains(q) ||
                 item.accountName.lowercase().contains(q)
             matchesFilter && matchesQuery
         }
     }
 
     val groupedByDay = remember(filtered) {
-        filtered.groupBy { formatDayHeader(it.timestampMs) }.entries.toList()
+        val cal = Calendar.getInstance()
+        val yesterdayCal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
+        val yYear = yesterdayCal.get(Calendar.YEAR)
+        val yDay = yesterdayCal.get(Calendar.DAY_OF_YEAR)
+        val dayFormatter = SimpleDateFormat("EEE, d MMM", Locale.getDefault())
+        filtered.groupBy { entry ->
+            val ts = entry.item.timestampMs
+            when {
+                DateUtils.isToday(ts) -> "Today"
+                else -> {
+                    cal.timeInMillis = ts
+                    if (cal.get(Calendar.YEAR) == yYear && cal.get(Calendar.DAY_OF_YEAR) == yDay) {
+                        "Yesterday"
+                    } else {
+                        dayFormatter.format(Date(ts))
+                    }
+                }
+            }
+        }.entries.toList()
     }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(Color.Transparent),
         contentAlignment = Alignment.TopCenter
     ) {
         Column(
@@ -138,18 +221,17 @@ fun HistoryScreen(
                 .fillMaxSize()
                 .padding(horizontal = 14.dp)
         ) {
-            // Samsung One UI centered "Phone" header + right action icons
-            Spacer(modifier = Modifier.height(22.dp))
+            Spacer(modifier = Modifier.height(16.dp))
             Text(
-                text = "Phone",
+                text = "PI Phone",
                 style = MaterialTheme.typography.headlineLarge.copy(
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.Normal
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.SemiBold
                 ),
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -157,23 +239,26 @@ fun HistoryScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = if (filter == HistoryFilter.ALL) "" else filter.label,
-                    style = MaterialTheme.typography.labelLarge,
+                    text = if (filter == HistoryFilter.ALL) "Recents" else filter.label,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(start = 8.dp)
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Box {
-                        IconButton(
+                        LiquidGlassCircleButton(
+                            size = 42.dp,
                             onClick = { showFilterMenu = true },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("history_filter_button")
+                            modifier = Modifier.testTag("history_filter_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.FilterList,
                                 contentDescription = "Filter calls",
-                                tint = MaterialTheme.colorScheme.onSurface
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                         DropdownMenu(
@@ -198,33 +283,33 @@ fun HistoryScreen(
                         }
                     }
 
-                    IconButton(
+                    LiquidGlassCircleButton(
+                        size = 42.dp,
                         onClick = {
                             showSearch = !showSearch
                             if (!showSearch) query = ""
                         },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("history_search_toggle")
+                        modifier = Modifier.testTag("history_search_toggle")
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Search,
                             contentDescription = "Search recents",
-                            tint = MaterialTheme.colorScheme.onSurface
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
 
                     Box {
-                        IconButton(
+                        LiquidGlassCircleButton(
+                            size = 42.dp,
                             onClick = { showMoreMenu = true },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("history_more_button")
+                            modifier = Modifier.testTag("history_more_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.MoreVert,
                                 contentDescription = "More options",
-                                tint = MaterialTheme.colorScheme.onSurface
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                         DropdownMenu(
@@ -268,7 +353,13 @@ fun HistoryScreen(
                 }
             }
 
-            AnimatedVisibility(visible = showSearch) {
+            Spacer(modifier = Modifier.height(8.dp))
+
+            AnimatedVisibility(
+                visible = showSearch,
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(120))
+            ) {
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
@@ -279,8 +370,54 @@ fun HistoryScreen(
                     placeholder = { Text("Search recents…") },
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                     singleLine = true,
-                    shape = RoundedCornerShape(24.dp)
+                    shape = RoundedCornerShape(24.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = glassContainerColor(elevated = true),
+                        unfocusedContainerColor = glassContainerColor(elevated = false)
+                    )
                 )
+            }
+
+            if (!hasCallLogPermission) {
+                LiquidGlassCard(
+                    shape = RoundedCornerShape(22.dp),
+                    onClick = onRequestCallLogPermission,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                        .testTag("history_sync_calllog_button")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.History,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Sync Phone Call History",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                            Text(
+                                text = "Allow Call Log access to sync recent calls both ways with your phone dialer.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = "Allow",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
             }
 
             if (groupedByDay.isEmpty()) {
@@ -291,52 +428,56 @@ fun HistoryScreen(
                 )
             } else {
                 LazyColumn(
-                    contentPadding = PaddingValues(bottom = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    contentPadding = PaddingValues(bottom = 24.dp)
                 ) {
-                    groupedByDay.forEach { (dayLabel, itemsInDay) ->
-                        item(key = "day_$dayLabel") {
-                            Column {
-                                Text(
-                                    text = dayLabel,
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 13.sp
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(start = 12.dp, bottom = 6.dp)
+                    groupedByDay.forEachIndexed { groupIdx, (dayLabel, itemsInDay) ->
+                        item(key = "day_header_$dayLabel", contentType = "day_header") {
+                            Text(
+                                text = dayLabel,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(
+                                    start = 12.dp,
+                                    top = if (groupIdx == 0) 0.dp else 14.dp,
+                                    bottom = 6.dp
                                 )
-                                Surface(
-                                    shape = RoundedCornerShape(24.dp),
-                                    color = MaterialTheme.colorScheme.surface,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column {
-                                        itemsInDay.forEachIndexed { idx, item ->
-                                            RecentsRowItem(
-                                                item = item,
-                                                isExpanded = expandedId == item.id,
-                                                onToggleExpand = {
-                                                    expandedId = if (expandedId == item.id) null else item.id
-                                                },
-                                                onCall = {
-                                                    val cleanTarget = item.remoteNumberOrUri.removePrefix("tel:")
-                                                    onCallClick(cleanTarget)
-                                                },
-                                                onEditInKeypad = {
-                                                    val cleanTarget = item.remoteNumberOrUri.removePrefix("tel:")
-                                                    onLoadToDialer(cleanTarget)
-                                                },
-                                                onDelete = { onDeleteItem(item.id) }
-                                            )
-                                            if (idx < itemsInDay.lastIndex) {
-                                                HorizontalDivider(
-                                                    modifier = Modifier.padding(horizontal = 20.dp),
-                                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
-                                                )
-                                            }
-                                        }
-                                    }
+                            )
+                        }
+
+                        itemsIndexed(
+                            items = itemsInDay,
+                            key = { _, entry -> "${entry.item.id}_${entry.item.timestampMs}" },
+                            contentType = { _, _ -> "history_row" }
+                        ) { idx, entry ->
+                            val isFirst = idx == 0
+                            val isLast = idx == itemsInDay.lastIndex
+                            val item = entry.item
+                            GroupedGlassItemBox(isFirst = isFirst, isLast = isLast) {
+                                RecentsRowItem(
+                                    item = item,
+                                    resolvedDisplay = entry.displayName,
+                                    cleanNumber = entry.cleanNumber,
+                                    timeText = entry.timeText,
+                                    isExpanded = expandedId == item.id,
+                                    onToggleExpand = {
+                                        expandedId = if (expandedId == item.id) null else item.id
+                                    },
+                                    onCall = {
+                                        onCallClick(entry.cleanNumber.ifBlank { item.remoteNumberOrUri })
+                                    },
+                                    onEditInKeypad = {
+                                        onLoadToDialer(entry.cleanNumber.ifBlank { item.remoteNumberOrUri })
+                                    },
+                                    onDelete = { onDeleteItem(item.id) }
+                                )
+                                if (!isLast) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(horizontal = 20.dp),
+                                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                                    )
                                 }
                             }
                         }
@@ -350,6 +491,9 @@ fun HistoryScreen(
 @Composable
 private fun RecentsRowItem(
     item: CallHistoryItem,
+    resolvedDisplay: String,
+    cleanNumber: String,
+    timeText: String,
     isExpanded: Boolean,
     onToggleExpand: () -> Unit,
     onCall: () -> Unit,
@@ -370,17 +514,10 @@ private fun RecentsRowItem(
         item.direction == CallDirection.INCOMING -> CyanPrimary
         else -> EmeraldCall
     }
-    val display = item.remoteDisplayName.ifBlank { item.remoteNumberOrUri.removePrefix("tel:") }
-    val timeText = remember(item.timestampMs) {
-        SimpleDateFormat("h:mm a", Locale.getDefault())
-            .format(Date(item.timestampMs))
-            .lowercase()
-    }
+    val showNumberSub = cleanNumber.isNotBlank() &&
+        !resolvedDisplay.equals(cleanNumber, ignoreCase = true)
     val simSlotNum = remember(item.accountName) {
-        when {
-            item.accountName.contains("2") -> 2
-            else -> 1
-        }
+        if (item.accountName.contains("2")) 2 else 1
     }
 
     Column(
@@ -402,20 +539,22 @@ private fun RecentsRowItem(
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = display,
+                    text = resolvedDisplay,
                     style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.Normal,
-                        fontSize = 17.sp
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 16.5.sp
                     ),
                     color = if (isMissed) CoralDanger else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (item.durationSec > 0) {
+                if (showNumberSub) {
                     Text(
-                        text = formatDurationSeconds(item.durationSec),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = cleanNumber,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMono),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -429,8 +568,9 @@ private fun RecentsRowItem(
                     )
                 } else {
                     Surface(
-                        shape = RoundedCornerShape(4.dp),
-                        color = EmeraldCall.copy(alpha = 0.2f)
+                        shape = RoundedCornerShape(6.dp),
+                        color = EmeraldCall.copy(alpha = 0.2f),
+                        border = BorderStroke(0.6.dp, EmeraldCall.copy(alpha = 0.35f))
                     ) {
                         Text(
                             text = "SIP",
@@ -453,67 +593,92 @@ private fun RecentsRowItem(
             }
         }
 
-        AnimatedVisibility(visible = isExpanded) {
-            Row(
+        AnimatedVisibility(
+            visible = isExpanded,
+            enter = fadeIn(tween(140)),
+            exit = fadeOut(tween(110))
+        ) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 12.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = EmeraldCall,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onCall)
+                if (item.durationSec > 0) {
+                    Text(
+                        text = "Duration: ${formatDurationSeconds(item.durationSec)}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Surface(
+                        shape = CircleShape,
+                        color = EmeraldCall,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onCall)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Call,
+                                contentDescription = "Call $resolvedDisplay",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+
+                    LiquidGlassCircleButton(
+                        size = 48.dp,
+                        onClick = onEditInKeypad
+                    ) {
                         Icon(
-                            imageVector = Icons.Filled.Call,
-                            contentDescription = "Call $display",
-                            tint = Color.White,
+                            imageVector = Icons.Filled.Dialpad,
+                            contentDescription = "Edit in Keypad",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(22.dp)
                         )
                     }
-                }
 
-                IconButton(
-                    onClick = onEditInKeypad,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Dialpad,
-                        contentDescription = "Edit in Keypad",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.DeleteOutline,
-                        contentDescription = "Delete call record",
-                        tint = CoralDanger
-                    )
+                    LiquidGlassCircleButton(
+                        size = 48.dp,
+                        onClick = onDelete
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.DeleteOutline,
+                            contentDescription = "Delete call record",
+                            tint = CoralDanger,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-private fun formatDayHeader(timestampMs: Long): String {
-    if (DateUtils.isToday(timestampMs)) return "Today"
-    val cal = Calendar.getInstance()
-    val yesterdayCal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
-    cal.timeInMillis = timestampMs
-    if (cal.get(Calendar.YEAR) == yesterdayCal.get(Calendar.YEAR) &&
-        cal.get(Calendar.DAY_OF_YEAR) == yesterdayCal.get(Calendar.DAY_OF_YEAR)
-    ) {
-        return "Yesterday"
+private fun extractCleanRecentsNumber(raw: String): String {
+    val trimmed = raw.trim()
+        .removePrefix("tel:")
+        .removePrefix("sips:")
+        .removePrefix("sip:")
+    val insideAngle = if (trimmed.contains("<") && trimmed.contains(">")) {
+        trimmed.substringAfter("<").substringBefore(">")
+    } else {
+        trimmed
     }
-    return SimpleDateFormat("EEE, d MMM", Locale.getDefault()).format(Date(timestampMs))
+    return insideAngle
+        .removePrefix("tel:")
+        .removePrefix("sips:")
+        .removePrefix("sip:")
+        .substringBefore("@")
+        .substringBefore(";")
+        .trim()
 }

@@ -4,14 +4,20 @@ import android.Manifest
 import android.app.Application
 import android.content.Context
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.media.MediaPlayer
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.CallLog
+import android.provider.ContactsContract
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
 import com.example.MySoftphoneApp
 import com.example.audio.SimCallRecorder
 import com.example.core.model.AccountRuntimeState
@@ -30,8 +36,10 @@ import com.example.core.model.SoftphoneSettings
 import com.example.telecom.SimCallManager
 import com.example.telecom.SimSlotOption
 import com.example.telecom.SipForegroundService
-import com.example.telecom.SoftphoneConnectionService
+import com.example.ui.accounts.AmarIpPortalBalanceSyncer
+import com.example.ui.accounts.DEFAULT_AMARIP_PORTAL_URL
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -40,6 +48,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -71,11 +80,20 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
 
     val accountStates: StateFlow<Map<Long, AccountRuntimeState>> = sipEngine.accountStates
 
-    val callHistory: StateFlow<List<CallHistoryItem>> = repository.callHistoryFlow.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = emptyList()
-    )
+    private val _deviceCallLog = MutableStateFlow<List<CallHistoryItem>>(emptyList())
+
+    val callHistory: StateFlow<List<CallHistoryItem>> = combine(
+        repository.callHistoryFlow,
+        _deviceCallLog
+    ) { roomItems, systemItems ->
+        mergeCallHistories(roomItems, systemItems)
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
 
     val settings: StateFlow<SoftphoneSettings> = repository.settingsFlow.stateIn(
         scope = viewModelScope,
@@ -99,11 +117,16 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
+    private val _contacts = MutableStateFlow<List<DeviceContact>>(emptyList())
+    val contacts: StateFlow<List<DeviceContact>> = _contacts.asStateFlow()
+
     val activeCall: StateFlow<ActiveCallSession?> = combine(
         sipEngine.activeCall,
-        simCallManager.activeSimCall
-    ) { sipCall, simCall ->
-        sipCall ?: simCall
+        simCallManager.activeSimCall,
+        _contacts
+    ) { sipCall, simCall, deviceContacts ->
+        val raw = sipCall ?: simCall ?: return@combine null
+        enrichSessionCallerName(raw, deviceContacts)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val heldCalls: StateFlow<List<ActiveCallSession>> = sipEngine.heldCalls
@@ -135,11 +158,11 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
     private val _selectedAccountId = MutableStateFlow<Long?>(null)
     val selectedAccountId: StateFlow<Long?> = _selectedAccountId.asStateFlow()
 
-    private val _contacts = MutableStateFlow<List<DeviceContact>>(emptyList())
-    val contacts: StateFlow<List<DeviceContact>> = _contacts.asStateFlow()
-
     private val _hasContactsPermission = MutableStateFlow(false)
     val hasContactsPermission: StateFlow<Boolean> = _hasContactsPermission.asStateFlow()
+
+    private val _hasCallLogPermission = MutableStateFlow(false)
+    val hasCallLogPermission: StateFlow<Boolean> = _hasCallLogPermission.asStateFlow()
 
     private val _recordings = MutableStateFlow<List<RecordingItem>>(emptyList())
     val recordings: StateFlow<List<RecordingItem>> = _recordings.asStateFlow()
@@ -152,10 +175,16 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
 
     private var mediaPlayer: MediaPlayer? = null
     private var initialRegistrationTriggered = false
+    private var portalAutoSyncAttempted = false
     private var networkLostSinceStart = false
     private var activeNetworkId: Network? = null
     private val simCallRecorder = SimCallRecorder()
-    private val autoRecordedCallIds = mutableSetOf<String>()
+    private val autoRecordedCallIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val autoRecordingInFlightIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private var activeAudioSessionCallId: String? = null
+    private var activeAudioSessionConnected: Boolean = false
+    private var callLogObserver: ContentObserver? = null
+    private var callLogRefreshJob: Job? = null
     private val balanceHttpClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
@@ -194,6 +223,19 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         viewModelScope.launch {
+            repository.savedBalancesFlow.collect { savedMap ->
+                savedMap.forEach { (accountId, bal) ->
+                    if (bal.any { it.isDigit() } && accountId > 0L) {
+                        val existing = accountStates.value[accountId]?.accountBalance
+                        if (existing.isNullOrBlank() || !existing.any { it.isDigit() }) {
+                            sipEngine.updateAccountBalance(accountId, bal)
+                        }
+                    }
+                }
+            }
+        }
+
+        viewModelScope.launch {
             accounts.collect { list ->
                 if (_selectedAccountId.value == null || list.none { it.id == _selectedAccountId.value }) {
                     _selectedAccountId.value = list.firstOrNull { it.isDefaultOutgoing }?.id ?: list.firstOrNull()?.id
@@ -207,29 +249,42 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                     }
                 }
+                if (!portalAutoSyncAttempted && _isNetworkOnline.value && list.isNotEmpty()) {
+                    portalAutoSyncAttempted = true
+                    val primary = list.firstOrNull { it.isDefaultOutgoing } ?: list.first()
+                    if (!isDirectBalanceApiUrl(primary.balanceApiUrl)) {
+                        viewModelScope.launch {
+                            delay(2500L)
+                            syncPortalAccountBalance(primary, silent = true)
+                        }
+                    }
+                }
             }
         }
 
         viewModelScope.launch {
             sipEngine.completedCalls.collect { record ->
-                repository.recordCallHistory(
-                    CallHistoryItem(
-                        accountId = record.accountId,
-                        accountName = record.accountName,
-                        remoteNumberOrUri = record.remoteUri,
-                        remoteDisplayName = record.remoteDisplayName,
-                        direction = record.direction,
-                        outcome = record.outcome,
-                        isVideoCall = record.isVideoCall,
-                        timestampMs = record.timestampMs,
-                        durationSec = record.durationSec
-                    )
+                val resolvedName = resolveContactNameForNumber(record.remoteUri, _contacts.value)
+                    ?: record.remoteDisplayName
+                val historyItem = CallHistoryItem(
+                    accountId = record.accountId,
+                    accountName = record.accountName,
+                    remoteNumberOrUri = record.remoteUri,
+                    remoteDisplayName = resolvedName,
+                    direction = record.direction,
+                    outcome = record.outcome,
+                    isVideoCall = record.isVideoCall,
+                    timestampMs = record.timestampMs,
+                    durationSec = record.durationSec
                 )
+                repository.recordCallHistory(historyItem)
+                repository.insertSipCallToDeviceCallLog(historyItem)
                 record.recordingPath?.let { path ->
                     repository.exportRecordingToPublicStorage(File(path))
                 }
                 audioRouteManager.endCallAudioSession()
                 refreshRecordings()
+                refreshDeviceCallLog()
                 updateForegroundServiceState(null)
             }
         }
@@ -241,12 +296,14 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
                 recordedFile?.let { file ->
                     repository.exportRecordingToPublicStorage(file)
                 }
+                val resolvedName = resolveContactNameForNumber(record.remoteUri, _contacts.value)
+                    ?: record.remoteDisplayName
                 repository.recordCallHistory(
                     CallHistoryItem(
                         accountId = record.accountId,
                         accountName = record.accountName,
                         remoteNumberOrUri = record.remoteUri,
-                        remoteDisplayName = record.remoteDisplayName,
+                        remoteDisplayName = resolvedName,
                         direction = record.direction,
                         outcome = record.outcome,
                         isVideoCall = false,
@@ -255,35 +312,66 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 )
                 refreshRecordings()
+                refreshDeviceCallLog()
+            }
+        }
+
+        viewModelScope.launch {
+            audioRouteManager.preferredDevice.collect { device ->
+                sipEngine.setPreferredOutputDevice(device)
             }
         }
 
         viewModelScope.launch {
             sipEngine.activeCall.collect { call ->
                 if (call != null) {
+                    val enriched = enrichSessionCallerName(call, _contacts.value)
+                    val isNewAudioCall = activeAudioSessionCallId != call.callId
                     when (call.state) {
                         CallState.RINGING_INCOMING -> {
                             SipForegroundService.notifyIncomingCall(
                                 app,
-                                call.remoteDisplayName,
-                                call.accountName
+                                enriched.remoteDisplayName,
+                                enriched.accountName
                             )
                         }
                         CallState.CONNECTED -> {
-                            audioRouteManager.startCallAudioSession(
-                                preferSpeaker = call.isVideoCall && settings.value.defaultSpeakerForVideo
-                            )
-                            updateForegroundServiceState(call)
-                            maybeAutoRecordCall(call)
+                            if (isNewAudioCall) {
+                                activeAudioSessionCallId = call.callId
+                                activeAudioSessionConnected = true
+                                audioRouteManager.startCallAudioSession(
+                                    preferSpeaker = call.isVideoCall && settings.value.defaultSpeakerForVideo
+                                )
+                            } else if (!activeAudioSessionConnected) {
+                                activeAudioSessionConnected = true
+                                audioRouteManager.reapplyCurrentRoute()
+                            }
+                            sipEngine.setPreferredOutputDevice(audioRouteManager.preferredDevice.value)
+                            updateForegroundServiceState(enriched)
+                            maybeAutoRecordCall(enriched)
                         }
                         CallState.DIALING, CallState.RINGING_OUTGOING -> {
-                            audioRouteManager.startCallAudioSession(
-                                preferSpeaker = call.isVideoCall && settings.value.defaultSpeakerForVideo
-                            )
-                            updateForegroundServiceState(call)
+                            if (isNewAudioCall) {
+                                activeAudioSessionCallId = call.callId
+                                activeAudioSessionConnected = false
+                                audioRouteManager.startCallAudioSession(
+                                    preferSpeaker = call.isVideoCall && settings.value.defaultSpeakerForVideo
+                                )
+                            }
+                            updateForegroundServiceState(enriched)
                         }
-                        else -> updateForegroundServiceState(call)
+                        CallState.ENDED -> {
+                            activeAudioSessionCallId = null
+                            activeAudioSessionConnected = false
+                            audioRouteManager.endCallAudioSession()
+                            updateForegroundServiceState(enriched)
+                        }
+                        else -> updateForegroundServiceState(enriched)
                     }
+                } else if (activeAudioSessionCallId != null) {
+                    activeAudioSessionCallId = null
+                    activeAudioSessionConnected = false
+                    audioRouteManager.endCallAudioSession()
                 }
             }
         }
@@ -291,7 +379,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             simCallManager.activeSimCall.collect { simCall ->
                 if (simCall != null && simCall.state == CallState.CONNECTED) {
-                    maybeAutoRecordCall(simCall)
+                    maybeAutoRecordCall(enrichSessionCallerName(simCall, _contacts.value))
                 }
             }
         }
@@ -389,8 +477,8 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
             val result = sipEngine.placeCall(account, password, target, isVideo)
             result.onSuccess {
                 analytics.logCallPlaced("sip", isVideo)
-                SoftphoneConnectionService.reportOutgoingCall(app, target)
             }.onFailure { err ->
+                audioRouteManager.endCallAudioSession()
                 _uiMessages.tryEmit(err.message ?: "Unable to place SIP call.")
             }
         }
@@ -405,7 +493,11 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
         val res = simCallManager.placeSimCall(target, simSlot?.handle)
         res.onSuccess {
             analytics.logCallPlaced("sim", false)
-            if (!SimCallManager.isDefaultDialer(app)) {
+            val hasReadCallLog = ContextCompat.checkSelfPermission(
+                app,
+                Manifest.permission.READ_CALL_LOG
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!SimCallManager.isDefaultDialer(app) && !hasReadCallLog) {
                 viewModelScope.launch {
                     repository.recordCallHistory(
                         CallHistoryItem(
@@ -432,6 +524,12 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
         if (call.isSimCall) {
             simCallManager.answerSimCall()
         } else {
+            activeAudioSessionCallId = call.callId
+            activeAudioSessionConnected = true
+            audioRouteManager.startCallAudioSession(
+                preferSpeaker = isVideo && settings.value.defaultSpeakerForVideo
+            )
+            sipEngine.setPreferredOutputDevice(audioRouteManager.preferredDevice.value)
             viewModelScope.launch {
                 sipEngine.answerCall(call.callId, isVideo)
             }
@@ -486,6 +584,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
             simCallManager.selectSimAudioRoute(route)
         } else {
             audioRouteManager.setAudioRoute(route)
+            sipEngine.setPreferredOutputDevice(audioRouteManager.preferredDevice.value)
         }
     }
 
@@ -494,6 +593,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
             simCallManager.toggleSimSpeaker()
         } else {
             audioRouteManager.toggleSpeakerphone()
+            sipEngine.setPreferredOutputDevice(audioRouteManager.preferredDevice.value)
         }
     }
 
@@ -532,9 +632,43 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun maybeAutoRecordCall(call: ActiveCallSession) {
         if (!settings.value.recordingEnabled) return
-        if (call.isRecording) return
-        if (!autoRecordedCallIds.add(call.callId)) return
-        startRecordingForCall(call, isAuto = true)
+        if (call.isRecording) {
+            autoRecordedCallIds.add(call.callId)
+            return
+        }
+        if (autoRecordedCallIds.contains(call.callId)) return
+        if (!autoRecordingInFlightIds.add(call.callId)) return
+
+        viewModelScope.launch {
+            try {
+                // Retry briefly so Android Telecom HAL & audio routing finish switching on call answer
+                val retryDelays = if (call.isSimCall) listOf(280L, 550L, 900L) else listOf(120L, 450L, 800L)
+                for (delayMs in retryDelays) {
+                    val latest = activeCall.value
+                    if (latest == null || latest.callId != call.callId || latest.state != CallState.CONNECTED) {
+                        break
+                    }
+                    if (latest.isRecording) {
+                        autoRecordedCallIds.add(call.callId)
+                        break
+                    }
+                    if (startRecordingForCall(latest, isAuto = true)) {
+                        autoRecordedCallIds.add(call.callId)
+                        break
+                    }
+                    kotlinx.coroutines.delay(delayMs)
+                }
+            } finally {
+                autoRecordingInFlightIds.remove(call.callId)
+            }
+        }
+    }
+
+    fun retryAutoRecordActiveCall() {
+        val call = activeCall.value ?: return
+        if (call.state == CallState.CONNECTED && !call.isRecording) {
+            maybeAutoRecordCall(call)
+        }
     }
 
     fun toggleCallRecording() {
@@ -550,7 +684,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
                 viewModelScope.launch {
                     file?.let { repository.exportRecordingToPublicStorage(it) }
                     refreshRecordings()
-                    _uiMessages.tryEmit("Saved to Recordings/MySoftphone")
+                    _uiMessages.tryEmit("Saved to Recordings/PI Phone")
                 }
             } else {
                 val path = call.recordingPath
@@ -558,7 +692,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
                 viewModelScope.launch {
                     path?.let { repository.exportRecordingToPublicStorage(File(it)) }
                     refreshRecordings()
-                    _uiMessages.tryEmit("Saved to Recordings/MySoftphone")
+                    _uiMessages.tryEmit("Saved to Recordings/PI Phone")
                 }
             }
         } else {
@@ -566,7 +700,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    private fun startRecordingForCall(call: ActiveCallSession, isAuto: Boolean) {
+    private fun startRecordingForCall(call: ActiveCallSession, isAuto: Boolean): Boolean {
         val micGranted = ContextCompat.checkSelfPermission(
             app,
             Manifest.permission.RECORD_AUDIO
@@ -575,7 +709,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
             if (!isAuto) {
                 _uiMessages.tryEmit("Microphone permission is required for call recording.")
             }
-            return
+            return false
         }
         val sanitizedTarget = call.remoteDisplayName.replace(Regex("[^A-Za-z0-9_-]"), "_").take(24)
             .ifBlank { "call" }
@@ -583,16 +717,16 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
             repository.recordingsDir(),
             "rec_${System.currentTimeMillis()}_${sanitizedTarget}.wav"
         )
-        if (call.isSimCall) {
+        return if (call.isSimCall) {
             simCallRecorder.start(file).onSuccess {
                 simCallManager.setSimRecordingState(true, file.absolutePath)
             }.onFailure { err ->
                 if (!isAuto) _uiMessages.tryEmit(err.message ?: "Unable to start SIM call recording.")
-            }
+            }.isSuccess
         } else {
             sipEngine.startRecording(call.callId, file).onFailure { err ->
                 if (!isAuto) _uiMessages.tryEmit(err.message ?: "Unable to start SIP call recording.")
-            }
+            }.isSuccess
         }
     }
 
@@ -648,13 +782,6 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
         isDefaultOutgoing: Boolean
     ) {
         viewModelScope.launch {
-            val cleanUser = username.trim()
-                .removePrefix("sip:")
-                .removePrefix("sips:")
-                .substringBefore("@")
-            val cleanAuthUser = authUsername.trim()
-                .removePrefix("sip:")
-                .removePrefix("sips:")
             val rawDomain = domain.trim()
                 .removePrefix("sip://")
                 .removePrefix("sips://")
@@ -662,6 +789,13 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
                 .removePrefix("sips:")
                 .substringBefore("/")
             val parsedHost = rawDomain.substringBefore(":").trim()
+            val cleanUser = username.trim()
+                .removePrefix("sip:")
+                .removePrefix("sips:")
+                .substringBefore("@")
+            val cleanAuthUser = authUsername.trim()
+                .removePrefix("sip:")
+                .removePrefix("sips:")
             val parsedPortFromDomain = rawDomain.substringAfter(":", "").toIntOrNull()
             val effectivePort = if (parsedPortFromDomain != null && parsedPortFromDomain in 1..65535 && port == transport.defaultPort) {
                 parsedPortFromDomain
@@ -699,6 +833,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
             )
             val sanitizedPassword = passwordInput?.replace("\r", "")?.replace("\n", "")
             val sanitizedTurnCred = turnCredentialInput?.replace("\r", "")?.replace("\n", "")
+            initialRegistrationTriggered = true
             val savedId = repository.saveAccount(model, sanitizedPassword, sanitizedTurnCred)
             analytics.logSipAccountSaved(model.transport.label)
             val updatedAccount = model.copy(id = savedId)
@@ -711,7 +846,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
                 if (settings.value.foregroundServiceEnabled) {
                     SipForegroundService.startOrUpdate(
                         app,
-                        "MySoftphone Active",
+                        "PI Phone Active",
                         "SIP registration active for ${updatedAccount.accountName}"
                     )
                 }
@@ -721,12 +856,62 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun updateAccountBalanceFromPortal(
+        accountId: Long,
+        balanceText: String,
+        silent: Boolean = false
+    ) {
+        val clean = balanceText.trim()
+        if (clean.isBlank() || !clean.any { it.isDigit() }) return
+        val effectiveId = if (accountId > 0L) {
+            accountId
+        } else {
+            getSelectedAccount()?.id ?: accounts.value.firstOrNull()?.id ?: accountId
+        }
+        if (effectiveId > 0L) {
+            sipEngine.updateAccountBalance(effectiveId, clean)
+            viewModelScope.launch {
+                repository.saveAccountBalance(effectiveId, clean)
+            }
+        }
+        if (!silent) {
+            _uiMessages.tryEmit("Balance synced: $clean")
+        }
+    }
+
+    private fun isDirectBalanceApiUrl(url: String): Boolean {
+        val lower = url.trim().lowercase()
+        if (lower.isBlank()) return false
+        return lower.contains("{username}") ||
+            lower.contains("{domain}") ||
+            lower.endsWith(".json") ||
+            lower.contains("/api/")
+    }
+
+    private fun syncPortalAccountBalance(account: SipAccount, silent: Boolean) {
+        if (!_isNetworkOnline.value) {
+            if (!silent) _uiMessages.tryEmit("Internet connection required to sync balance.")
+            return
+        }
+        viewModelScope.launch {
+            val portalUrl = account.balanceApiUrl.trim().ifBlank { DEFAULT_AMARIP_PORTAL_URL }
+            val fetched = AmarIpPortalBalanceSyncer.syncBalanceInBackground(
+                context = app,
+                portalUrl = portalUrl,
+                defaultCurrency = account.balanceCurrency
+            )
+            if (!fetched.isNullOrBlank()) {
+                updateAccountBalanceFromPortal(account.id, fetched, silent = silent)
+            } else if (!silent) {
+                _uiMessages.tryEmit("Open Portal and log in once to enable auto-sync.")
+            }
+        }
+    }
+
     fun fetchAccountBalance(account: SipAccount, silent: Boolean = false) {
         val rawUrl = account.balanceApiUrl.trim()
-        if (rawUrl.isBlank()) {
-            if (!silent) {
-                _uiMessages.tryEmit("Add a Balance API URL in Edit Account to fetch provider balance.")
-            }
+        if (!isDirectBalanceApiUrl(rawUrl)) {
+            syncPortalAccountBalance(account, silent = silent)
             return
         }
         if (!rawUrl.startsWith("https://") && !rawUrl.startsWith("http://")) {
@@ -752,6 +937,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
             }
             result.onSuccess { bal ->
                 sipEngine.updateAccountBalance(account.id, bal)
+                repository.saveAccountBalance(account.id, bal)
                 if (!silent) _uiMessages.tryEmit("Balance updated: $bal")
             }.onFailure { err ->
                 if (!silent) _uiMessages.tryEmit("Balance check failed: ${err.message}")
@@ -846,12 +1032,131 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun onCallLogPermissionUpdated(
+        readGranted: Boolean,
+        writeGranted: Boolean = ContextCompat.checkSelfPermission(
+            app,
+            Manifest.permission.WRITE_CALL_LOG
+        ) == PackageManager.PERMISSION_GRANTED
+    ) {
+        _hasCallLogPermission.value = readGranted && writeGranted
+        if (readGranted) {
+            ensureCallLogObserverRegistered()
+            refreshDeviceCallLog()
+        } else {
+            unregisterCallLogObserver()
+        }
+    }
+
+    private fun ensureCallLogObserverRegistered() {
+        if (callLogObserver != null) return
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                super.onChange(selfChange)
+                callLogRefreshJob?.cancel()
+                callLogRefreshJob = viewModelScope.launch {
+                    delay(250L)
+                    refreshDeviceCallLog()
+                }
+            }
+        }
+        runCatching {
+            app.contentResolver.registerContentObserver(
+                CallLog.Calls.CONTENT_URI,
+                true,
+                observer
+            )
+            callLogObserver = observer
+        }
+    }
+
+    private fun unregisterCallLogObserver() {
+        callLogObserver?.let { obs ->
+            runCatching { app.contentResolver.unregisterContentObserver(obs) }
+        }
+        callLogObserver = null
+    }
+
+    fun refreshDeviceCallLog() {
+        val readGranted = ContextCompat.checkSelfPermission(
+            app,
+            Manifest.permission.READ_CALL_LOG
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!readGranted) {
+            return
+        }
+        val writeGranted = ContextCompat.checkSelfPermission(
+            app,
+            Manifest.permission.WRITE_CALL_LOG
+        ) == PackageManager.PERMISSION_GRANTED
+        _hasCallLogPermission.value = writeGranted
+        ensureCallLogObserverRegistered()
+        viewModelScope.launch {
+            val slots = runCatching { simCallManager.getSimSlots() }.getOrDefault(emptyList())
+            _deviceCallLog.value = repository.loadDeviceCallLog(simSlots = slots)
+        }
+    }
+
     fun deleteHistoryItem(id: Long) {
-        viewModelScope.launch { repository.deleteCallHistoryItem(id) }
+        viewModelScope.launch {
+            if (id <= -com.example.data.repositories.SoftphoneRepository.DEVICE_CALL_LOG_ID_OFFSET) {
+                val deleted = repository.deleteDeviceCallLogItem(id)
+                _deviceCallLog.value = _deviceCallLog.value.filterNot { it.id == id }
+                if (deleted) {
+                    refreshDeviceCallLog()
+                }
+            } else {
+                val existing = callHistory.value.firstOrNull { it.id == id }
+                repository.deleteCallHistoryItem(id)
+                if (existing != null) {
+                    repository.deleteDeviceCallLogByTimestamp(existing.timestampMs)
+                }
+            }
+        }
     }
 
     fun clearCallHistory() {
         viewModelScope.launch { repository.clearCallHistory() }
+    }
+
+    private fun normalizeHistorySyncKey(rawUriOrNum: String): String {
+        val candidate = extractRawPhoneCandidate(rawUriOrNum)
+        val digits = candidate.filter { it.isDigit() }
+        return when {
+            digits.length >= 7 -> digits.takeLast(7)
+            digits.isNotEmpty() -> digits
+            else -> candidate.lowercase()
+        }
+    }
+
+    private fun mergeCallHistories(
+        roomItems: List<CallHistoryItem>,
+        systemItems: List<CallHistoryItem>
+    ): List<CallHistoryItem> {
+        if (systemItems.isEmpty()) return roomItems
+        if (roomItems.isEmpty()) return systemItems
+
+        val roomTimestampsByKey = HashMap<String, MutableList<Long>>()
+        for (room in roomItems) {
+            val key = normalizeHistorySyncKey(room.remoteNumberOrUri)
+            if (key.isNotEmpty()) {
+                roomTimestampsByKey.getOrPut(key) { ArrayList(2) }.add(room.timestampMs)
+            }
+        }
+
+        val merged = ArrayList<CallHistoryItem>(roomItems.size + systemItems.size)
+        merged.addAll(roomItems)
+        for (sys in systemItems) {
+            val sysKey = normalizeHistorySyncKey(sys.remoteNumberOrUri)
+            val existingTimes = if (sysKey.isNotEmpty()) roomTimestampsByKey[sysKey] else null
+            val matchIdx = existingTimes?.indexOfFirst { kotlin.math.abs(it - sys.timestampMs) <= 20_000L } ?: -1
+            if (matchIdx >= 0) {
+                existingTimes!!.removeAt(matchIdx)
+            } else {
+                merged.add(sys)
+            }
+        }
+        return merged.sortedByDescending { it.timestampMs }
     }
 
     fun refreshRecordings() {
@@ -970,7 +1275,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
         } else if (accountStates.value.values.any { it.status == RegistrationStatus.REGISTERED }) {
             SipForegroundService.startOrUpdate(
                 app,
-                "MySoftphone Ready",
+                "PI Phone Ready",
                 "SIP account registered for incoming calls"
             )
         } else {
@@ -978,8 +1283,72 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private fun enrichSessionCallerName(
+        session: ActiveCallSession,
+        deviceContacts: List<DeviceContact>
+    ): ActiveCallSession {
+        val rawNumber = extractRawPhoneCandidate(session.remoteUri)
+        val currentDisplay = session.remoteDisplayName.trim()
+        val looksLikeNumber = currentDisplay.isBlank() ||
+            currentDisplay == rawNumber ||
+            currentDisplay.equals("Unknown", ignoreCase = true) ||
+            currentDisplay.all { it.isDigit() || it in "+-() ." }
+        if (!looksLikeNumber) return session
+        val matched = resolveContactNameForNumber(session.remoteUri, deviceContacts)
+        return if (!matched.isNullOrBlank()) {
+            session.copy(remoteDisplayName = matched)
+        } else {
+            session
+        }
+    }
+
+    private fun resolveContactNameForNumber(
+        remoteUriOrNumber: String,
+        deviceContacts: List<DeviceContact>
+    ): String? {
+        val clean = extractRawPhoneCandidate(remoteUriOrNumber)
+        if (clean.isBlank()) return null
+        val digits = clean.filter { it.isDigit() }
+        val tail = if (digits.length >= 10) digits.takeLast(10) else digits
+        if (tail.length >= 4) {
+            deviceContacts.firstOrNull { contact ->
+                contact.phoneNumbers.any { num ->
+                    val d = num.filter { it.isDigit() }
+                    d == digits || (tail.length >= 7 && d.endsWith(tail)) || (d.length >= 7 && digits.endsWith(d))
+                }
+            }?.displayName?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+
+        if (ContextCompat.checkSelfPermission(app, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            return null
+        }
+        return runCatching {
+            val lookupUri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(clean))
+            app.contentResolver.query(
+                lookupUri,
+                arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0)?.trim()?.takeIf { it.isNotBlank() } else null
+            }
+        }.getOrNull()
+    }
+
+    private fun extractRawPhoneCandidate(uriOrNum: String): String {
+        return uriOrNum
+            .removePrefix("tel:")
+            .removePrefix("sip:")
+            .removePrefix("sips:")
+            .substringBefore("@")
+            .substringBefore(";")
+            .trim()
+    }
+
     override fun onCleared() {
         runCatching { connectivityManager.unregisterNetworkCallback(networkCallback) }
+        unregisterCallLogObserver()
         stopRecordingPlayback()
         super.onCleared()
     }

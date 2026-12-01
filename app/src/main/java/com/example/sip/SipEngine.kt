@@ -1,5 +1,6 @@
 package com.example.sip
 
+import android.media.AudioDeviceInfo
 import com.example.core.model.AccountRuntimeState
 import com.example.core.model.ActiveCallSession
 import com.example.core.model.CallDirection
@@ -36,6 +37,7 @@ interface SipEngine {
     val completedCalls: SharedFlow<CompletedCallRecord>
 
     fun updateSettings(settings: SoftphoneSettings)
+    fun setPreferredOutputDevice(device: AudioDeviceInfo?)
     suspend fun registerAccount(account: SipAccount, password: String)
     suspend fun unregisterAccount(accountId: Long)
     suspend fun placeCall(account: SipAccount, password: String, target: String, isVideo: Boolean): Result<String>

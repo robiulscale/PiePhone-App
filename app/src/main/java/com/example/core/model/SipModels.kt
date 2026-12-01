@@ -151,7 +151,7 @@ data class SipDiagnosticLog(
 )
 
 data class SoftphoneSettings(
-    val themeMode: ThemeMode = ThemeMode.DARK,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val echoCancellation: Boolean = true,
     val noiseSuppression: Boolean = true,
     val defaultSpeakerForVideo: Boolean = true,

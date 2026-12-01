@@ -2,12 +2,14 @@ package com.example.sip
 
 import android.annotation.SuppressLint
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
+import android.os.Process
 import java.io.File
 import java.io.RandomAccessFile
 import java.net.DatagramPacket
@@ -17,32 +19,61 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
+import kotlin.math.abs
 
 /**
  * Real RFC 3550/3551 RTP audio engine supporting G.711 PCMU (PT 0), PCMA (PT 8),
- * RFC 2833 DTMF telephone-event (PT 101), hardware AEC/NS, and local WAV recording.
+ * RFC 2833 DTMF telephone-event (PT 101), non-blocking paced TX with NAT keep-alive,
+ * self-healing AudioRecord / AudioTrack recovery, hardware AEC/NS, and WAV recording.
  */
 class RtpAudioSession(
-    private val payloadType: Int = 0,
+    initialPayloadType: Int = 0,
     private val enableAec: Boolean = true,
-    private val enableNs: Boolean = true
+    private val enableNs: Boolean = true,
+    private val onDiagnostic: ((summary: String, detail: String) -> Unit)? = null
 ) {
     private val socket = DatagramSocket(0)
+    val rawSocket: DatagramSocket get() = socket
     val localPort: Int get() = socket.localPort
 
     private val running = AtomicBoolean(false)
     private val muted = AtomicBoolean(false)
     private val onHold = AtomicBoolean(false)
 
-    private var remoteAddress: InetAddress? = null
-    private var remotePort: Int = 0
-    private val ssrc: Int = SecureRandom().nextInt()
-    private var seqNum: Int = SecureRandom().nextInt(0xFFFF)
-    private var rtpTimestamp: Long = 0L
+    @Volatile
+    private var txPayloadType: Int = if (initialPayloadType == 8) 8 else 0
 
+    @Volatile
+    private var remoteAddress: InetAddress? = null
+
+    @Volatile
+    private var remotePort: Int = 0
+
+    private val ssrc: Int = SecureRandom().nextInt()
+    private val seqNum = AtomicInteger(SecureRandom().nextInt(0xFFFF))
+    private val rtpTimestamp = AtomicLong((SecureRandom().nextInt() and 0x7FFFFFFF).toLong())
+    private val sentFirstAudioPacket = AtomicBoolean(false)
+    private val loggedFirstTx = AtomicBoolean(false)
+    private val loggedFirstRx = AtomicBoolean(false)
+
+    @Volatile
     private var audioRecord: AudioRecord? = null
+
+    @Volatile
+    private var recordSampleRate: Int = SAMPLE_RATE
+
+    @Volatile
+    private var micStageIndex: Int = 0
+
+    @Volatile
     private var audioTrack: AudioTrack? = null
+
+    @Volatile
+    private var trackSampleRate: Int = SAMPLE_RATE
+
     private var aec: AcousticEchoCanceler? = null
     private var ns: NoiseSuppressor? = null
 
@@ -53,26 +84,62 @@ class RtpAudioSession(
     @Volatile
     private var lastRxPcm: ShortArray = ShortArray(FRAME_SAMPLES)
 
-    fun start(remoteIp: String, remotePort: Int) {
-        if (running.getAndSet(true)) {
-            this.remoteAddress = runCatching { InetAddress.getByName(remoteIp) }.getOrNull()
+    @Volatile
+    private var preferredOutputDevice: AudioDeviceInfo? = null
+
+    fun start(remoteIp: String, remotePort: Int, negotiatedPayloadType: Int? = null) {
+        if (negotiatedPayloadType == 0 || negotiatedPayloadType == 8) {
+            txPayloadType = negotiatedPayloadType
+        }
+        val cleanIp = remoteIp.trim()
+        val resolvedAddr = if (cleanIp.isNotEmpty() && cleanIp != "0.0.0.0") {
+            runCatching { InetAddress.getByName(cleanIp) }.getOrNull()
+        } else {
+            null
+        }
+        if (resolvedAddr != null && remotePort > 0) {
+            this.remoteAddress = resolvedAddr
             this.remotePort = remotePort
+        }
+
+        if (running.getAndSet(true)) {
+            val addr = this.remoteAddress
+            val port = this.remotePort
+            if (addr != null && port > 0) {
+                sendNatHolePunchPackets(addr, port)
+            }
             return
         }
-        this.remoteAddress = runCatching { InetAddress.getByName(remoteIp) }.getOrNull()
-        this.remotePort = remotePort
-        socket.soTimeout = 400
 
+        socket.soTimeout = 300
         startAudioTrack()
-        startAudioRecord()
+        startAudioRecord(stage = 0)
 
-        thread(name = "MySoftphone-RtpTx", isDaemon = true) { runTxLoop() }
-        thread(name = "MySoftphone-RtpRx", isDaemon = true) { runRxLoop() }
+        val addr = this.remoteAddress
+        val port = this.remotePort
+        if (addr != null && port > 0) {
+            sendNatHolePunchPackets(addr, port)
+        }
+
+        thread(name = "PIPhone-RtpTx", isDaemon = true) { runTxLoop() }
+        thread(name = "PIPhone-RtpRx", isDaemon = true) { runRxLoop() }
     }
 
-    fun updateRemote(remoteIp: String, remotePort: Int) {
-        this.remoteAddress = runCatching { InetAddress.getByName(remoteIp) }.getOrNull()
-        this.remotePort = remotePort
+    fun updateRemote(remoteIp: String, remotePort: Int, negotiatedPayloadType: Int? = null) {
+        if (negotiatedPayloadType == 0 || negotiatedPayloadType == 8) {
+            txPayloadType = negotiatedPayloadType
+        }
+        val cleanIp = remoteIp.trim()
+        val resolvedAddr = if (cleanIp.isNotEmpty() && cleanIp != "0.0.0.0") {
+            runCatching { InetAddress.getByName(cleanIp) }.getOrNull()
+        } else {
+            null
+        }
+        if (resolvedAddr != null && remotePort > 0) {
+            this.remoteAddress = resolvedAddr
+            this.remotePort = remotePort
+            sendNatHolePunchPackets(resolvedAddr, remotePort)
+        }
     }
 
     fun setMuted(isMuted: Boolean) {
@@ -81,6 +148,13 @@ class RtpAudioSession(
 
     fun setHold(hold: Boolean) {
         onHold.set(hold)
+    }
+
+    fun setPreferredOutputDevice(device: AudioDeviceInfo?) {
+        preferredOutputDevice = device
+        runCatching {
+            audioTrack?.setPreferredDevice(device)
+        }
     }
 
     fun sendDtmfEvent(digit: Char) {
@@ -98,18 +172,19 @@ class RtpAudioSession(
         val port = remotePort
         if (port <= 0) return
 
-        thread(name = "MySoftphone-RtpDtmf", isDaemon = true) {
-            val eventTs = rtpTimestamp
+        thread(name = "PIPhone-RtpDtmf", isDaemon = true) {
+            val eventTs = rtpTimestamp.get()
             repeat(3) { idx ->
                 val isEnd = idx == 2
+                val seq = seqNum.getAndIncrement() and 0xFFFF
                 val pkt = ByteBuffer.allocate(16).apply {
-                    put((0x80).toByte())
+                    put(0x80.toByte())
                     put((if (idx == 0) 0x80 or 101 else 101).toByte())
-                    putShort((seqNum++ and 0xFFFF).toShort())
+                    putShort(seq.toShort())
                     putInt(eventTs.toInt())
                     putInt(ssrc)
                     put(code.toByte())
-                    put(((if (isEnd) 0x80 else 0x00) or 10).toByte()) // E-bit + volume 10
+                    put(((if (isEnd) 0x80 else 0x00) or 10).toByte())
                     putShort(((idx + 1) * 160).toShort())
                 }.array()
                 runCatching { socket.send(DatagramPacket(pkt, pkt.size, addr, port)) }
@@ -124,7 +199,7 @@ class RtpAudioSession(
             outputFile.parentFile?.mkdirs()
             val raf = RandomAccessFile(outputFile, "rw")
             raf.setLength(0L)
-            raf.write(ByteArray(44)) // reserve WAV header
+            raf.write(ByteArray(44))
             recordingFile = raf
             recordedBytes = 0L
         }
@@ -145,165 +220,485 @@ class RtpAudioSession(
         running.set(false)
         stopRecording()
         runCatching { socket.close() }
+        releaseAudioRecord()
+        releaseAudioTrack()
+    }
+
+    private fun releaseAudioRecord() {
         runCatching { aec?.release() }
         runCatching { ns?.release() }
         runCatching {
             audioRecord?.stop()
             audioRecord?.release()
         }
-        runCatching {
-            audioTrack?.stop()
-            audioTrack?.release()
-        }
         aec = null
         ns = null
         audioRecord = null
+    }
+
+    private fun releaseAudioTrack() {
+        runCatching {
+            audioTrack?.pause()
+            audioTrack?.flush()
+            audioTrack?.stop()
+            audioTrack?.release()
+        }
         audioTrack = null
     }
 
-    @SuppressLint("MissingPermission")
-    private fun startAudioRecord() {
-        runCatching {
-            val minBuf = AudioRecord.getMinBufferSize(
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(FRAME_SAMPLES * 4)
-
-            val rec = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minBuf
-            )
-            if (rec.state == AudioRecord.STATE_INITIALIZED) {
-                if (enableAec && AcousticEchoCanceler.isAvailable()) {
-                    aec = AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true }
+    private fun sendNatHolePunchPackets(addr: InetAddress, port: Int) {
+        thread(name = "PIPhone-RtpPunch", isDaemon = true) {
+            val pt = txPayloadType
+            val silenceByte: Byte = if (pt == 8) 0xD5.toByte() else 0xFF.toByte()
+            val pkt = ByteArray(12 + FRAME_SAMPLES)
+            pkt[0] = 0x80.toByte()
+            pkt[8] = ((ssrc ushr 24) and 0xFF).toByte()
+            pkt[9] = ((ssrc ushr 16) and 0xFF).toByte()
+            pkt[10] = ((ssrc ushr 8) and 0xFF).toByte()
+            pkt[11] = (ssrc and 0xFF).toByte()
+            for (i in 12 until pkt.size) {
+                pkt[i] = silenceByte
+            }
+            repeat(5) { idx ->
+                val isFirst = sentFirstAudioPacket.compareAndSet(false, true)
+                val seq = seqNum.getAndIncrement() and 0xFFFF
+                val ts = rtpTimestamp.getAndAdd(FRAME_SAMPLES.toLong())
+                pkt[1] = ((if (isFirst) 0x80 else 0x00) or (pt and 0x7F)).toByte()
+                pkt[2] = ((seq ushr 8) and 0xFF).toByte()
+                pkt[3] = (seq and 0xFF).toByte()
+                pkt[4] = ((ts ushr 24) and 0xFF).toByte()
+                pkt[5] = ((ts ushr 16) and 0xFF).toByte()
+                pkt[6] = ((ts ushr 8) and 0xFF).toByte()
+                pkt[7] = (ts and 0xFF).toByte()
+                runCatching {
+                    socket.send(DatagramPacket(pkt, pkt.size, addr, port))
                 }
-                if (enableNs && NoiseSuppressor.isAvailable()) {
-                    ns = NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true }
-                }
-                rec.startRecording()
-                audioRecord = rec
-            } else {
-                rec.release()
+                if (idx < 4) Thread.sleep(20)
             }
         }
     }
 
+    @SuppressLint("MissingPermission")
+    private fun startAudioRecord(stage: Int) {
+        releaseAudioRecord()
+        micStageIndex = stage
+        val useEffects = (stage == 0)
+        // Match native 8000 Hz G.711 rate first so AudioRecord/AudioTrack/AEC share the same clock
+        val sampleRates = listOf(SAMPLE_RATE, 16000)
+        val sources = when (stage % 5) {
+            0 -> listOf(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                MediaRecorder.AudioSource.MIC,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.DEFAULT
+            )
+            1 -> listOf(
+                // Retry VOICE_COMMUNICATION without software AudioEffect wrappers
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                MediaRecorder.AudioSource.MIC
+            )
+            2 -> listOf(
+                MediaRecorder.AudioSource.MIC,
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION
+            )
+            3 -> listOf(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.DEFAULT
+            )
+            else -> listOf(
+                MediaRecorder.AudioSource.DEFAULT,
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION
+            )
+        }
+
+        for (rate in sampleRates) {
+            val frameSamples = if (rate == 16000) FRAME_SAMPLES * 2 else FRAME_SAMPLES
+            val minBufRaw = AudioRecord.getMinBufferSize(
+                rate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+            if (minBufRaw <= 0) continue
+            val bufSize = minBufRaw.coerceAtLeast(frameSamples * 2 * 10)
+
+            for (src in sources) {
+                val rec = runCatching {
+                    AudioRecord(
+                        src,
+                        rate,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        bufSize
+                    )
+                }.getOrNull() ?: continue
+
+                if (rec.state == AudioRecord.STATE_INITIALIZED) {
+                    val started = runCatching {
+                        if (useEffects) {
+                            if (enableAec && AcousticEchoCanceler.isAvailable()) {
+                                aec = AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true }
+                            }
+                            if (enableNs && NoiseSuppressor.isAvailable()) {
+                                ns = NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true }
+                            }
+                        }
+                        rec.startRecording()
+                        rec.recordingState == AudioRecord.RECORDSTATE_RECORDING
+                    }.getOrDefault(false)
+
+                    if (started) {
+                        audioRecord = rec
+                        recordSampleRate = rate
+                        onDiagnostic?.invoke(
+                            "Mic capture active (stage=$stage, src=$src, ${rate}Hz)",
+                            "AEC=${aec != null}, NS=${ns != null}"
+                        )
+                        return
+                    }
+                }
+                runCatching { aec?.release() }
+                runCatching { ns?.release() }
+                aec = null
+                ns = null
+                runCatching { rec.release() }
+            }
+        }
+        onDiagnostic?.invoke("Mic capture failed to start (stage=$stage)", "Check RECORD_AUDIO permission or HAL")
+    }
+
+    @Synchronized
     private fun startAudioTrack() {
-        runCatching {
+        releaseAudioTrack()
+        for (rate in listOf(SAMPLE_RATE, 16000)) {
+            val frameBytes = (if (rate == 16000) FRAME_SAMPLES * 2 else FRAME_SAMPLES) * 2
             val minBuf = AudioTrack.getMinBufferSize(
-                SAMPLE_RATE,
+                rate,
                 AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(FRAME_SAMPLES * 4)
+            )
+            if (minBuf <= 0) continue
+            val bufSize = minBuf.coerceAtLeast(frameBytes * 8)
 
-            val track = AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setSampleRate(SAMPLE_RATE)
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .build()
-                )
-                .setTransferMode(AudioTrack.MODE_STREAM)
-                .setBufferSizeInBytes(minBuf)
-                .build()
+            val track = runCatching {
+                AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setSampleRate(rate)
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .setBufferSizeInBytes(bufSize)
+                    .build()
+            }.getOrNull() ?: continue
+
             if (track.state == AudioTrack.STATE_INITIALIZED) {
-                track.play()
-                audioTrack = track
-            } else {
-                track.release()
+                runCatching { track.setVolume(AudioTrack.getMaxVolume()) }
+                preferredOutputDevice?.let { dev ->
+                    runCatching { track.setPreferredDevice(dev) }
+                }
+                runCatching { track.play() }
+                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    trackSampleRate = rate
+                    audioTrack = track
+                    onDiagnostic?.invoke(
+                        "Speaker/Earpiece AudioTrack started (${rate}Hz)",
+                        "bufSize=$bufSize, preferredDevice=${preferredOutputDevice?.productName ?: "system"}"
+                    )
+                    return
+                }
+            }
+            runCatching { track.release() }
+        }
+        onDiagnostic?.invoke("AudioTrack failed to start", "Both 8kHz and 16kHz playback failed")
+    }
+
+    private fun sendSilenceKeepAlive(packetBuf: ByteArray) {
+        val addr = remoteAddress ?: return
+        val port = remotePort
+        if (port <= 0) return
+        val pt = txPayloadType
+        val silenceByte: Byte = if (pt == 8) 0xD5.toByte() else 0xFF.toByte()
+        for (i in 12 until packetBuf.size) {
+            packetBuf[i] = silenceByte
+        }
+        sendRtpFrame(packetBuf, pt, addr, port)
+    }
+
+    private fun sendRtpFrame(packetBuf: ByteArray, pt: Int, addr: InetAddress, port: Int) {
+        val isFirst = sentFirstAudioPacket.compareAndSet(false, true)
+        val seq = seqNum.getAndIncrement() and 0xFFFF
+        val ts = rtpTimestamp.getAndAdd(FRAME_SAMPLES.toLong())
+
+        packetBuf[0] = 0x80.toByte()
+        packetBuf[1] = ((if (isFirst) 0x80 else 0x00) or (pt and 0x7F)).toByte()
+        packetBuf[2] = ((seq ushr 8) and 0xFF).toByte()
+        packetBuf[3] = (seq and 0xFF).toByte()
+        packetBuf[4] = ((ts ushr 24) and 0xFF).toByte()
+        packetBuf[5] = ((ts ushr 16) and 0xFF).toByte()
+        packetBuf[6] = ((ts ushr 8) and 0xFF).toByte()
+        packetBuf[7] = (ts and 0xFF).toByte()
+        packetBuf[8] = ((ssrc ushr 24) and 0xFF).toByte()
+        packetBuf[9] = ((ssrc ushr 16) and 0xFF).toByte()
+        packetBuf[10] = ((ssrc ushr 8) and 0xFF).toByte()
+        packetBuf[11] = (ssrc and 0xFF).toByte()
+
+        runCatching {
+            socket.send(DatagramPacket(packetBuf, packetBuf.size, addr, port))
+            if (loggedFirstTx.compareAndSet(false, true)) {
+                onDiagnostic?.invoke(
+                    "RTP TX flowing -> ${addr.hostAddress}:$port",
+                    "PT=$pt seq=$seq"
+                )
             }
         }
     }
 
     private fun runTxLoop() {
-        val pcmBuf = ShortArray(FRAME_SAMPLES)
+        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
+        val pcm8k = ShortArray(FRAME_SAMPLES)
+        val pcmAccumulator = ShortArray(FRAME_SAMPLES * 8)
+        var accSamples = 0
+        val readChunk = ShortArray(FRAME_SAMPLES * 4)
         val encoded = ByteArray(FRAME_SAMPLES)
         val packetBuf = ByteArray(12 + FRAME_SAMPLES)
-        while (running.get()) {
-            val rec = audioRecord
-            val readCount = if (rec != null) {
-                rec.read(pcmBuf, 0, FRAME_SAMPLES)
-            } else {
-                Thread.sleep(20)
-                FRAME_SAMPLES.also { pcmBuf.fill(0) }
-            }
-            if (readCount <= 0) continue
+        var exactZeroFrames = 0
+        var emptyReads = 0
+        var errorReads = 0
+        var stageSwitches = 0
+        var lastTxMs = System.currentTimeMillis()
+        var lastRate = recordSampleRate
 
-            if (onHold.get()) {
+        while (running.get()) {
+            val nowMs = System.currentTimeMillis()
+            val rec = audioRecord
+            if (rec == null) {
+                if (!onHold.get() && nowMs - lastTxMs >= 80L) {
+                    sendSilenceKeepAlive(packetBuf)
+                    lastTxMs = nowMs
+                }
                 Thread.sleep(20)
+                errorReads++
+                if (errorReads >= 10) {
+                    errorReads = 0
+                    accSamples = 0
+                    val nextStage = (micStageIndex + 1) % 5
+                    startAudioRecord(stage = nextStage)
+                    lastRate = recordSampleRate
+                }
                 continue
             }
 
-            if (muted.get()) {
-                pcmBuf.fill(0)
+            if (lastRate != recordSampleRate) {
+                accSamples = 0
+                lastRate = recordSampleRate
             }
 
-            recordMixedFrame(pcmBuf, lastRxPcm)
+            val is16k = (recordSampleRate == 16000)
+            val neededSamples = if (is16k) FRAME_SAMPLES * 2 else FRAME_SAMPLES
 
-            for (i in 0 until FRAME_SAMPLES) {
-                encoded[i] = if (payloadType == 8) linearToAlaw(pcmBuf[i]) else linearToUlaw(pcmBuf[i])
+            val readCount = runCatching {
+                rec.read(readChunk, 0, minOf(neededSamples, pcmAccumulator.size - accSamples), AudioRecord.READ_NON_BLOCKING)
+            }.getOrDefault(-1)
+
+            if (readCount < 0) {
+                errorReads++
+                if (!onHold.get() && nowMs - lastTxMs >= 100L) {
+                    sendSilenceKeepAlive(packetBuf)
+                    lastTxMs = nowMs
+                }
+                if (errorReads >= 10) {
+                    errorReads = 0
+                    accSamples = 0
+                    val nextStage = (micStageIndex + 1) % 5
+                    startAudioRecord(stage = nextStage)
+                    lastRate = recordSampleRate
+                } else {
+                    Thread.sleep(15)
+                }
+                continue
             }
+            errorReads = 0
 
-            val seq = seqNum++ and 0xFFFF
-            val ts = rtpTimestamp
-            rtpTimestamp += FRAME_SAMPLES
+            if (readCount == 0) {
+                emptyReads++
+                if (!onHold.get() && nowMs - lastTxMs >= 100L) {
+                    sendSilenceKeepAlive(packetBuf)
+                    lastTxMs = nowMs
+                }
+                if (emptyReads >= 50) {
+                    emptyReads = 0
+                    accSamples = 0
+                    val nextStage = (micStageIndex + 1) % 5
+                    startAudioRecord(stage = nextStage)
+                    lastRate = recordSampleRate
+                } else {
+                    Thread.sleep(10)
+                }
+                continue
+            }
+            emptyReads = 0
 
-            packetBuf[0] = 0x80.toByte()
-            packetBuf[1] = (payloadType and 0x7F).toByte()
-            packetBuf[2] = ((seq ushr 8) and 0xFF).toByte()
-            packetBuf[3] = (seq and 0xFF).toByte()
-            packetBuf[4] = ((ts ushr 24) and 0xFF).toByte()
-            packetBuf[5] = ((ts ushr 16) and 0xFF).toByte()
-            packetBuf[6] = ((ts ushr 8) and 0xFF).toByte()
-            packetBuf[7] = (ts and 0xFF).toByte()
-            packetBuf[8] = ((ssrc ushr 24) and 0xFF).toByte()
-            packetBuf[9] = ((ssrc ushr 16) and 0xFF).toByte()
-            packetBuf[10] = ((ssrc ushr 8) and 0xFF).toByte()
-            packetBuf[11] = (ssrc and 0xFF).toByte()
-            System.arraycopy(encoded, 0, packetBuf, 12, FRAME_SAMPLES)
+            System.arraycopy(readChunk, 0, pcmAccumulator, accSamples, readCount)
+            accSamples += readCount
 
-            val addr = remoteAddress
-            val port = remotePort
-            if (addr != null && port > 0) {
-                runCatching {
-                    socket.send(DatagramPacket(packetBuf, packetBuf.size, addr, port))
+            while (running.get() && accSamples >= neededSamples) {
+                if (is16k) {
+                    for (i in 0 until FRAME_SAMPLES) {
+                        val s0 = pcmAccumulator[i * 2].toInt()
+                        val s1 = pcmAccumulator[i * 2 + 1].toInt()
+                        pcm8k[i] = ((s0 + s1) / 2).toShort()
+                    }
+                } else {
+                    System.arraycopy(pcmAccumulator, 0, pcm8k, 0, FRAME_SAMPLES)
+                }
+
+                val remaining = accSamples - neededSamples
+                if (remaining > 0) {
+                    System.arraycopy(pcmAccumulator, neededSamples, pcmAccumulator, 0, remaining)
+                }
+                accSamples = remaining
+
+                if (onHold.get()) {
+                    continue
+                }
+
+                val isMutedNow = muted.get()
+                if (!isMutedNow && stageSwitches < 4) {
+                    var peak = 0
+                    for (i in 0 until FRAME_SAMPLES) {
+                        val a = abs(pcm8k[i].toInt())
+                        if (a > peak) peak = a
+                    }
+                    // Only trigger mic fallback on sustained bit-exact zero hardware lockups (2.5s)
+                    if (peak == 0) {
+                        exactZeroFrames++
+                        if (exactZeroFrames >= 125) {
+                            exactZeroFrames = 0
+                            stageSwitches++
+                            accSamples = 0
+                            val nextStage = (micStageIndex + 1) % 5
+                            startAudioRecord(stage = nextStage)
+                            lastRate = recordSampleRate
+                            break
+                        }
+                    } else {
+                        exactZeroFrames = 0
+                    }
+                }
+
+                if (isMutedNow) {
+                    pcm8k.fill(0)
+                }
+
+                recordMixedFrame(pcm8k, lastRxPcm)
+
+                val pt = txPayloadType
+                for (i in 0 until FRAME_SAMPLES) {
+                    encoded[i] = if (pt == 8) linearToAlaw(pcm8k[i]) else linearToUlaw(pcm8k[i])
+                }
+                System.arraycopy(encoded, 0, packetBuf, 12, FRAME_SAMPLES)
+
+                val addr = remoteAddress
+                val port = remotePort
+                if (addr != null && port > 0) {
+                    sendRtpFrame(packetBuf, pt, addr, port)
+                    lastTxMs = System.currentTimeMillis()
                 }
             }
         }
     }
 
     private fun runRxLoop() {
+        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
         val rxBuf = ByteArray(1500)
         val rxPacket = DatagramPacket(rxBuf, rxBuf.size)
+        var trackWriteErrors = 0
+
         while (running.get()) {
             try {
+                rxPacket.length = rxBuf.size
                 socket.receive(rxPacket)
                 val len = rxPacket.length
                 if (len <= 12) continue
+
+                // Account for RTP CSRC / header extensions if present
+                val vpxcc = rxBuf[0].toInt() and 0xFF
+                val version = (vpxcc ushr 6) and 0x03
+                if (version != 2) continue
+                val csrcCount = vpxcc and 0x0F
+                var headerBytes = 12 + csrcCount * 4
+                val hasExtension = (vpxcc and 0x10) != 0
+                if (hasExtension && len >= headerBytes + 4) {
+                    val extLenWords = ((rxBuf[headerBytes + 2].toInt() and 0xFF) shl 8) or
+                        (rxBuf[headerBytes + 3].toInt() and 0xFF)
+                    headerBytes += 4 + extLenWords * 4
+                }
+                val hasPadding = (vpxcc and 0x20) != 0
+                val padBytes = if (hasPadding && len > headerBytes) (rxBuf[len - 1].toInt() and 0xFF) else 0
+                val payloadLen = len - headerBytes - padBytes
+                if (payloadLen <= 0 || headerBytes >= len) continue
+
                 val pt = rxBuf[1].toInt() and 0x7F
                 if (pt != 0 && pt != 8) continue
-                val payloadLen = len - 12
+
+                if (loggedFirstRx.compareAndSet(false, true)) {
+                    onDiagnostic?.invoke(
+                        "RTP RX flowing <- ${rxPacket.address?.hostAddress}:${rxPacket.port}",
+                        "PT=$pt payloadBytes=$payloadLen"
+                    )
+                }
+
+                if (txPayloadType != pt) {
+                    txPayloadType = pt
+                }
+
                 val pcmOut = ShortArray(payloadLen)
                 for (i in 0 until payloadLen) {
-                    val sampleByte = rxBuf[12 + i]
+                    val sampleByte = rxBuf[headerBytes + i]
                     pcmOut[i] = if (pt == 8) alawToLinear(sampleByte) else ulawToLinear(sampleByte)
                 }
                 if (!onHold.get()) {
                     if (pcmOut.size >= FRAME_SAMPLES) {
                         lastRxPcm = pcmOut.copyOfRange(0, FRAME_SAMPLES)
                     }
-                    audioTrack?.write(pcmOut, 0, pcmOut.size)
+                    var track = audioTrack
+                    if (track == null || track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                        startAudioTrack()
+                        track = audioTrack
+                    }
+                    if (track != null) {
+                        val playbackSamples = if (trackSampleRate == 16000) {
+                            ShortArray(pcmOut.size * 2).also { up ->
+                                for (i in pcmOut.indices) {
+                                    val s = pcmOut[i]
+                                    up[i * 2] = s
+                                    up[i * 2 + 1] = s
+                                }
+                            }
+                        } else {
+                            pcmOut
+                        }
+                        val written = runCatching {
+                            track.write(playbackSamples, 0, playbackSamples.size)
+                        }.getOrDefault(-1)
+                        if (written < 0) {
+                            trackWriteErrors++
+                            if (trackWriteErrors >= 3) {
+                                trackWriteErrors = 0
+                                startAudioTrack()
+                            }
+                        } else {
+                            trackWriteErrors = 0
+                        }
+                    }
                 }
             } catch (_: Exception) {
                 // Socket timeout or stopped
@@ -336,13 +731,13 @@ class RtpAudioSession(
             putInt((36 + dataLen).toInt())
             put("WAVE".toByteArray(Charsets.US_ASCII))
             put("fmt ".toByteArray(Charsets.US_ASCII))
-            putInt(16) // PCM chunk size
-            putShort(1) // PCM format
-            putShort(1) // Mono
+            putInt(16)
+            putShort(1)
+            putShort(1)
             putInt(SAMPLE_RATE)
             putInt(byteRate)
-            putShort(2) // Block align
-            putShort(16) // Bits per sample
+            putShort(2)
+            putShort(16)
             put("data".toByteArray(Charsets.US_ASCII))
             putInt(dataLen.toInt())
         }.array()

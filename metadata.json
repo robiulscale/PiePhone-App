@@ -1,5 +1,5 @@
 {
-  "name": "MySoftphone",
+  "name": "PI Phone",
   "description": "Multi-account SIP VoIP softphone with RFC 3261 registration, RTP voice calling, video preview, call transfer, recording, and Android Keystore credential security.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "MySoftphone"
+rootProject.name = "PI Phone"
 
 include(":app")

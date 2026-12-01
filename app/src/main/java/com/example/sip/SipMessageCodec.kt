@@ -270,7 +270,8 @@ object SipMessageCodec {
         val transportStr = account.transport.label
         val branch = newBranch()
         val fromName = account.displayName.ifBlank { account.username }
-        val contactUri = "<sip:${account.username}@$localIp:$localPort;transport=${transportStr.lowercase()}>"
+        val transportSuffix = if (account.transport == SipTransport.UDP) "" else ";transport=${transportStr.lowercase()}"
+        val contactUri = "<sip:${account.username}@$localIp:$localPort$transportSuffix>"
         val bodyBytes = sdpBody.toByteArray(Charsets.UTF_8)
         return buildString {
             append("INVITE $targetUri SIP/2.0\r\n")
@@ -302,16 +303,20 @@ object SipMessageCodec {
         cseq: Int,
         fromTag: String,
         toTag: String?,
-        sdpBody: String
+        sdpBody: String,
+        routeHeaders: List<String> = emptyList(),
+        toUri: String = targetUri
     ): String {
         val transportStr = account.transport.label
         val branch = newBranch()
-        val contactUri = "<sip:${account.username}@$localIp:$localPort;transport=${transportStr.lowercase()}>"
-        val toHeader = if (!toTag.isNullOrBlank()) "<$targetUri>;tag=$toTag" else "<$targetUri>"
+        val transportSuffix = if (account.transport == SipTransport.UDP) "" else ";transport=${transportStr.lowercase()}"
+        val contactUri = "<sip:${account.username}@$localIp:$localPort$transportSuffix>"
+        val toHeader = if (!toTag.isNullOrBlank()) "<$toUri>;tag=$toTag" else "<$toUri>"
         return buildString {
             append("INVITE $targetUri SIP/2.0\r\n")
             append("Via: SIP/2.0/$transportStr $localIp:$localPort;rport;branch=$branch\r\n")
             append("Max-Forwards: 70\r\n")
+            routeHeaders.forEach { append("Route: $it\r\n") }
             append("From: <${account.aorUri}>;tag=$fromTag\r\n")
             append("To: $toHeader\r\n")
             append("Call-ID: $callId\r\n")
@@ -331,15 +336,18 @@ object SipMessageCodec {
         callId: String,
         cseq: Int,
         fromTag: String,
-        toTag: String?
+        toTag: String?,
+        routeHeaders: List<String> = emptyList(),
+        toUri: String = targetUri
     ): String {
         val transportStr = account.transport.label
         val branch = newBranch()
-        val toHeader = if (!toTag.isNullOrBlank()) "<$targetUri>;tag=$toTag" else "<$targetUri>"
+        val toHeader = if (!toTag.isNullOrBlank()) "<$toUri>;tag=$toTag" else "<$toUri>"
         return buildString {
             append("ACK $targetUri SIP/2.0\r\n")
             append("Via: SIP/2.0/$transportStr $localIp:$localPort;rport;branch=$branch\r\n")
             append("Max-Forwards: 70\r\n")
+            routeHeaders.forEach { append("Route: $it\r\n") }
             append("From: <${account.aorUri}>;tag=$fromTag\r\n")
             append("To: $toHeader\r\n")
             append("Call-ID: $callId\r\n")
@@ -360,16 +368,19 @@ object SipMessageCodec {
         toTag: String?,
         extraHeaders: List<String> = emptyList(),
         contentType: String? = null,
-        body: String = ""
+        body: String = "",
+        routeHeaders: List<String> = emptyList(),
+        toUri: String = targetUri
     ): String {
         val transportStr = account.transport.label
         val branch = newBranch()
-        val toHeader = if (!toTag.isNullOrBlank()) "<$targetUri>;tag=$toTag" else "<$targetUri>"
+        val toHeader = if (!toTag.isNullOrBlank()) "<$toUri>;tag=$toTag" else "<$toUri>"
         val bodyBytes = body.toByteArray(Charsets.UTF_8)
         return buildString {
             append("$method $targetUri SIP/2.0\r\n")
             append("Via: SIP/2.0/$transportStr $localIp:$localPort;rport;branch=$branch\r\n")
             append("Max-Forwards: 70\r\n")
+            routeHeaders.forEach { append("Route: $it\r\n") }
             append("From: <${account.aorUri}>;tag=$fromTag\r\n")
             append("To: $toHeader\r\n")
             append("Call-ID: $callId\r\n")
@@ -411,7 +422,8 @@ object SipMessageCodec {
             append("Call-ID: $callId\r\n")
             append("CSeq: $cseq\r\n")
             if (!contactUser.isNullOrBlank()) {
-                append("Contact: <sip:$contactUser@$localIp:$localPort;transport=${transport.label.lowercase()}>\r\n")
+                val transportSuffix = if (transport == SipTransport.UDP) "" else ";transport=${transport.label.lowercase()}"
+                append("Contact: <sip:$contactUser@$localIp:$localPort$transportSuffix>\r\n")
             }
             if (sdpBody != null) {
                 append("Content-Type: application/sdp\r\n")
@@ -434,25 +446,26 @@ object SipMessageCodec {
         val directionAttr = if (onHold) "a=sendonly" else "a=sendrecv"
         val payloadTypes = mutableListOf<String>()
         val rtpmaps = mutableListOf<String>()
+        // Only advertise PCMU/PCMA because the RTP engine encodes/decodes G.711 directly
         audioCodecs.forEach { codec ->
             when (codec.uppercase()) {
-                "PCMU" -> {
+                "PCMU" -> if (!payloadTypes.contains("0")) {
                     payloadTypes.add("0")
                     rtpmaps.add("a=rtpmap:0 PCMU/8000")
                 }
-                "PCMA" -> {
+                "PCMA" -> if (!payloadTypes.contains("8")) {
                     payloadTypes.add("8")
                     rtpmaps.add("a=rtpmap:8 PCMA/8000")
                 }
-                "OPUS" -> {
-                    payloadTypes.add("111")
-                    rtpmaps.add("a=rtpmap:111 opus/48000/2")
-                }
             }
         }
-        if (payloadTypes.isEmpty()) {
+        if (!payloadTypes.contains("0")) {
             payloadTypes.add("0")
             rtpmaps.add("a=rtpmap:0 PCMU/8000")
+        }
+        if (!payloadTypes.contains("8")) {
+            payloadTypes.add("8")
+            rtpmaps.add("a=rtpmap:8 PCMA/8000")
         }
         payloadTypes.add("101")
         rtpmaps.add("a=rtpmap:101 telephone-event/8000")
@@ -493,24 +506,30 @@ object SipMessageCodec {
     }
 
     fun parseSdp(sdp: String): SdpMediaInfo? {
-        val lines = sdp.replace("\r\n", "\n").split("\n")
-        var remoteIp: String? = null
+        val lines = sdp.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        var sessionIp: String? = null
+        var audioIp: String? = null
         var audioPort = 0
         var videoPort: Int? = null
         var firstAudioPayload = 0
         var isSendOnly = false
         val rtpmaps = mutableMapOf<Int, String>()
-        var inAudioSection = false
+        var section: String = "session"
 
         for (rawLine in lines) {
             val line = rawLine.trim()
             when {
                 line.startsWith("c=IN IP4 ") -> {
-                    remoteIp = line.removePrefix("c=IN IP4 ").substringBefore("/").trim()
+                    val ip = line.removePrefix("c=IN IP4 ").substringBefore("/").trim()
+                    if (section == "session") {
+                        sessionIp = ip
+                    } else if (section == "audio") {
+                        audioIp = ip
+                    }
                 }
                 line.startsWith("m=audio ") -> {
-                    inAudioSection = true
-                    val parts = line.split(" ")
+                    section = "audio"
+                    val parts = line.split(Regex("\\s+"))
                     audioPort = parts.getOrNull(1)?.toIntOrNull() ?: 0
                     val payloads = parts.drop(3).mapNotNull { it.toIntOrNull() }
                     firstAudioPayload = payloads.firstOrNull { it == 0 || it == 8 }
@@ -518,11 +537,14 @@ object SipMessageCodec {
                         ?: 0
                 }
                 line.startsWith("m=video ") -> {
-                    inAudioSection = false
-                    val port = line.split(" ").getOrNull(1)?.toIntOrNull()
+                    section = "video"
+                    val port = line.split(Regex("\\s+")).getOrNull(1)?.toIntOrNull()
                     if (port != null && port > 0) videoPort = port
                 }
-                line.startsWith("a=rtpmap:") && inAudioSection -> {
+                line.startsWith("m=") -> {
+                    section = "other"
+                }
+                line.startsWith("a=rtpmap:") && section == "audio" -> {
                     val after = line.removePrefix("a=rtpmap:")
                     val pt = after.substringBefore(" ").toIntOrNull()
                     val codec = after.substringAfter(" ", "").trim()
@@ -530,13 +552,13 @@ object SipMessageCodec {
                         rtpmaps[pt] = codec
                     }
                 }
-                line == "a=sendonly" || line == "a=inactive" -> {
+                (line == "a=sendonly" || line == "a=inactive") && (section == "session" || section == "audio") -> {
                     isSendOnly = true
                 }
             }
         }
 
-        val ip = remoteIp ?: return null
+        val ip = audioIp ?: sessionIp ?: return null
         if (audioPort <= 0) return null
         val codecName = rtpmaps[firstAudioPayload] ?: if (firstAudioPayload == 8) "PCMA/8000" else "PCMU/8000"
         return SdpMediaInfo(

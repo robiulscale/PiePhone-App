@@ -94,8 +94,13 @@ import com.example.ui.theme.CoralDanger
 import com.example.ui.theme.CyanPrimary
 import com.example.ui.theme.EmeraldCall
 import com.example.ui.theme.JetBrainsMono
+import com.example.ui.theme.LiquidGlassBackdrop
+import com.example.ui.theme.LiquidGlassCard
+import com.example.ui.theme.LiquidGlassCircleButton
+import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.SimOneBlue
 import com.example.ui.theme.SimTwoPurple
+import com.example.ui.theme.glassBorderBrush
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -159,30 +164,24 @@ fun ActiveCallScreen(
         if (call.accountName.contains("2")) 2 else 1
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        Color(0xFF0A0D12),
-                        Color(0xFF101923),
-                        Color(0xFF132C33),
-                        Color(0xFF1B1D36)
-                    )
-                )
-            )
-            .safeDrawingPadding(),
-        contentAlignment = Alignment.TopCenter
+    val isDark = LocalIsDarkTheme.current
+    val primaryInk = MaterialTheme.colorScheme.onBackground
+    val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
+
+    LiquidGlassBackdrop(
+        modifier = modifier.fillMaxSize(),
+        isCallAtmosphere = true
     ) {
         Column(
             modifier = Modifier
                 .widthIn(max = 560.dp)
                 .fillMaxSize()
+                .safeDrawingPadding()
+                .align(Alignment.TopCenter)
                 .padding(horizontal = 20.dp, vertical = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top Status Row: SIM/SIP Badge + "Calling..." / Duration + Transfer/REC
+            // Top Status Row: SIM/SIP Badge + Duration + Transfer/REC
             Box(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.align(Alignment.Center),
@@ -206,11 +205,11 @@ fun ActiveCallScreen(
                     Text(
                         text = statusText,
                         style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.Normal,
+                            fontWeight = FontWeight.Medium,
                             color = when (call.state) {
-                                CallState.CONNECTED -> Color.White
+                                CallState.CONNECTED -> primaryInk
                                 CallState.ON_HOLD -> AmberWarning
-                                else -> Color.White.copy(alpha = 0.85f)
+                                else -> secondaryInk
                             }
                         ),
                         modifier = Modifier.testTag("active_call_status_text")
@@ -220,7 +219,8 @@ fun ActiveCallScreen(
                 if (call.isRecording) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = CoralDanger.copy(alpha = 0.25f),
+                        color = CoralDanger.copy(alpha = if (isDark) 0.25f else 0.16f),
+                        border = androidx.compose.foundation.BorderStroke(0.8.dp, CoralDanger.copy(alpha = 0.4f)),
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
                             .testTag("active_call_recording_badge")
@@ -244,14 +244,15 @@ fun ActiveCallScreen(
                                     fontFamily = JetBrainsMono,
                                     fontWeight = FontWeight.Bold
                                 ),
-                                color = Color.White
+                                color = CoralDanger
                             )
                         }
                     }
                 } else if (!call.isSimCall && !call.isVideoCall && call.state == CallState.CONNECTED) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = Color.White.copy(alpha = 0.12f),
+                        color = primaryInk.copy(alpha = 0.10f),
+                        border = androidx.compose.foundation.BorderStroke(0.8.dp, glassBorderBrush()),
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
                             .clip(RoundedCornerShape(999.dp))
@@ -265,14 +266,14 @@ fun ActiveCallScreen(
                             Icon(
                                 Icons.Filled.SwapCalls,
                                 contentDescription = "Transfer call",
-                                tint = Color.White,
+                                tint = primaryInk,
                                 modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = "Transfer",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White
+                                color = primaryInk
                             )
                         }
                     }
@@ -281,14 +282,14 @@ fun ActiveCallScreen(
 
             Spacer(modifier = Modifier.height(28.dp))
 
-            // Large Centered Caller Identity (matching Samsung One UI)
+            // Large Centered Caller Identity
             Text(
                 text = call.remoteDisplayName,
                 style = MaterialTheme.typography.headlineLarge.copy(
                     fontSize = 31.sp,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.SemiBold
                 ),
-                color = Color.White,
+                color = primaryInk,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -301,7 +302,7 @@ fun ActiveCallScreen(
                     "${call.accountName} • ${call.remoteUri}"
                 },
                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-                color = Color.White.copy(alpha = 0.78f),
+                color = secondaryInk,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -400,7 +401,7 @@ fun ActiveCallScreen(
                             Icon(Icons.Filled.CallEnd, contentDescription = "Decline call", modifier = Modifier.size(30.dp))
                         }
                         Spacer(modifier = Modifier.height(8.dp))
-                        Text("Decline", color = Color.White.copy(alpha = 0.85f))
+                        Text("Decline", color = secondaryInk)
                     }
 
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -417,7 +418,7 @@ fun ActiveCallScreen(
                             Icon(Icons.Filled.Call, contentDescription = "Answer voice call", modifier = Modifier.size(30.dp))
                         }
                         Spacer(modifier = Modifier.height(8.dp))
-                        Text("Answer", color = Color.White.copy(alpha = 0.85f))
+                        Text("Answer", color = secondaryInk)
                     }
 
                     if (call.isVideoCall) {
@@ -435,15 +436,15 @@ fun ActiveCallScreen(
                                 Icon(Icons.Filled.Videocam, contentDescription = "Answer video call", modifier = Modifier.size(30.dp))
                             }
                             Spacer(modifier = Modifier.height(8.dp))
-                            Text("Video", color = Color.White.copy(alpha = 0.85f))
+                            Text("Video", color = secondaryInk)
                         }
                     }
                 }
             } else {
-                // Samsung One UI Rounded Translucent Control Card (3x2 grid + Red End Call button)
-                Surface(
+                // iPhone Liquid Glass Translucent Control Card (3x2 grid + Red End Call button)
+                LiquidGlassCard(
                     shape = RoundedCornerShape(32.dp),
-                    color = Color(0xFF1F242E).copy(alpha = 0.86f),
+                    elevated = true,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 12.dp)
@@ -713,29 +714,43 @@ private fun OneUiCallTile(
     onClick: () -> Unit,
     tag: String
 ) {
+    val isDark = LocalIsDarkTheme.current
+    val idleTint = MaterialTheme.colorScheme.onSurface
+    val circleFill = when {
+        isActive -> activeColor.copy(alpha = if (isDark) 0.28f else 0.18f)
+        else -> null
+    }
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .width(88.dp)
             .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 8.dp)
+            .padding(vertical = 4.dp)
             .testTag(tag)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = if (isActive) activeColor else Color.White.copy(alpha = 0.92f),
-            modifier = Modifier.size(28.dp)
-        )
-        Spacer(modifier = Modifier.height(8.dp))
+        LiquidGlassCircleButton(
+            size = 56.dp,
+            fillColor = circleFill,
+            elevated = !isDark,
+            onClick = onClick
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (isActive) activeColor else idleTint,
+                modifier = Modifier.size(25.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(7.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall.copy(
                 fontSize = 12.sp,
-                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal
+                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium
             ),
-            color = if (isActive) activeColor else Color.White.copy(alpha = 0.88f),
+            color = if (isActive) activeColor else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

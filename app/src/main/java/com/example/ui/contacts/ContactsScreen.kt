@@ -7,9 +7,11 @@ import android.content.Intent
 import android.provider.ContactsContract
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -42,7 +45,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -67,7 +70,10 @@ import androidx.compose.ui.unit.sp
 import com.example.core.model.DeviceContact
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.theme.EmeraldCall
+import com.example.ui.theme.GroupedGlassItemBox
 import com.example.ui.theme.JetBrainsMono
+import com.example.ui.theme.LiquidGlassCircleButton
+import com.example.ui.theme.glassContainerColor
 import kotlin.math.abs
 
 private val AVATAR_COLORS = listOf(
@@ -78,6 +84,8 @@ private val AVATAR_COLORS = listOf(
     Color(0xFFF97316),
     Color(0xFF14B8A6)
 )
+
+private val CONTACTS_STRIP_REGEX = Regex("[\\s\\-()]+")
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -109,21 +117,18 @@ fun ContactsScreen(
 
     val filtered = remember(contacts, query) {
         val q = query.trim().lowercase()
-        val normQ = q.replace(Regex("[\\s\\-()]+"), "")
-        val list = if (q.isEmpty()) contacts
-        else contacts.filter { c ->
-            c.displayName.lowercase().contains(q) ||
-                c.phoneNumbers.any { num ->
-                    num.lowercase().contains(q) ||
-                        (normQ.isNotEmpty() && num.replace(Regex("[\\s\\-()]+"), "").contains(normQ))
-                }
+        if (q.isEmpty()) {
+            contacts
+        } else {
+            val normQ = q.replace(CONTACTS_STRIP_REGEX, "")
+            contacts.filter { c ->
+                c.displayName.lowercase().contains(q) ||
+                    c.phoneNumbers.any { num ->
+                        num.lowercase().contains(q) ||
+                            (normQ.isNotEmpty() && num.replace(CONTACTS_STRIP_REGEX, "").contains(normQ))
+                    }
+            }
         }
-        list.sortedWith(
-            compareBy<DeviceContact>(
-                { !it.displayName.firstOrNull().let { ch -> ch != null && ch.isLetter() } },
-                { it.displayName.lowercase() }
-            )
-        )
     }
 
     val groupedContacts = remember(filtered) {
@@ -136,7 +141,7 @@ fun ContactsScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(Color.Transparent),
         contentAlignment = Alignment.TopCenter
     ) {
         Column(
@@ -145,13 +150,12 @@ fun ContactsScreen(
                 .fillMaxSize()
                 .padding(horizontal = 14.dp)
         ) {
-            // Samsung One UI Phone Header + contact count subtitle
-            Spacer(modifier = Modifier.height(22.dp))
+            Spacer(modifier = Modifier.height(16.dp))
             Text(
-                text = "Phone",
+                text = "PI Phone",
                 style = MaterialTheme.typography.headlineLarge.copy(
-                    fontSize = 30.sp,
-                    fontWeight = FontWeight.Normal
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.SemiBold
                 ),
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.align(Alignment.CenterHorizontally)
@@ -159,7 +163,7 @@ fun ContactsScreen(
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = if (hasContactsPermission) {
-                    "${contacts.size} contacts with phone numbers"
+                    "${contacts.size} contacts • Long-press to copy number"
                 } else {
                     "Grant contacts permission to view address book"
                 },
@@ -169,13 +173,13 @@ fun ContactsScreen(
             )
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Right-aligned +, Search, More Menu
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
+                LiquidGlassCircleButton(
+                    size = 42.dp,
                     onClick = {
                         runCatching {
                             val addIntent = Intent(ContactsContract.Intents.Insert.ACTION).apply {
@@ -184,42 +188,41 @@ fun ContactsScreen(
                             context.startActivity(addIntent)
                         }
                     },
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("contacts_add_button")
+                    modifier = Modifier.testTag("contacts_add_button")
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Add,
                         contentDescription = "Create new contact",
-                        tint = MaterialTheme.colorScheme.onSurface
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
-                IconButton(
+                LiquidGlassCircleButton(
+                    size = 42.dp,
                     onClick = {
                         showSearch = !showSearch
                         if (!showSearch) query = ""
                     },
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("contacts_search_toggle")
+                    modifier = Modifier.testTag("contacts_search_toggle")
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Search,
                         contentDescription = "Search contacts",
-                        tint = MaterialTheme.colorScheme.onSurface
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
                 Box {
-                    IconButton(
+                    LiquidGlassCircleButton(
+                        size = 42.dp,
                         onClick = { showMoreMenu = true },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("contacts_more_button")
+                        modifier = Modifier.testTag("contacts_more_button")
                     ) {
                         Icon(
                             imageVector = Icons.Filled.MoreVert,
                             contentDescription = "More options",
-                            tint = MaterialTheme.colorScheme.onSurface
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                     DropdownMenu(
@@ -253,7 +256,13 @@ fun ContactsScreen(
                 }
             }
 
-            AnimatedVisibility(visible = showSearch) {
+            Spacer(modifier = Modifier.height(8.dp))
+
+            AnimatedVisibility(
+                visible = showSearch,
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(120))
+            ) {
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
@@ -284,7 +293,11 @@ fun ContactsScreen(
                         }
                     },
                     singleLine = true,
-                    shape = RoundedCornerShape(24.dp)
+                    shape = RoundedCornerShape(24.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = glassContainerColor(elevated = true),
+                        unfocusedContainerColor = glassContainerColor(elevated = false)
+                    )
                 )
             }
 
@@ -305,125 +318,130 @@ fun ContactsScreen(
                 )
             } else {
                 LazyColumn(
-                    contentPadding = PaddingValues(bottom = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    contentPadding = PaddingValues(bottom = 24.dp)
                 ) {
-                    groupedContacts.forEach { (sectionLetter, itemsInSection) ->
-                        item(key = "section_$sectionLetter") {
-                            Column {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(start = 12.dp, end = 12.dp, bottom = 6.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
+                    groupedContacts.forEachIndexed { groupIdx, (sectionLetter, itemsInSection) ->
+                        item(key = "section_header_$sectionLetter", contentType = "section_header") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        start = 12.dp,
+                                        end = 12.dp,
+                                        top = if (groupIdx == 0) 0.dp else 14.dp,
+                                        bottom = 6.dp
+                                    ),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (query.isNotBlank() && groupedContacts.size == 1) "Contacts" else sectionLetter,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (query.isNotBlank()) {
                                     Text(
-                                        text = if (query.isNotBlank() && groupedContacts.size == 1) "Contacts" else sectionLetter,
+                                        text = "${itemsInSection.size} found",
                                         style = MaterialTheme.typography.labelLarge.copy(
                                             fontWeight = FontWeight.Medium,
                                             fontSize = 13.sp
                                         ),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    if (query.isNotBlank()) {
-                                        Text(
-                                            text = "${itemsInSection.size} found",
-                                            style = MaterialTheme.typography.labelLarge.copy(
-                                                fontWeight = FontWeight.Medium,
-                                                fontSize = 13.sp
-                                            ),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
                                 }
-                                Surface(
-                                    shape = RoundedCornerShape(24.dp),
-                                    color = MaterialTheme.colorScheme.surface,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column {
-                                        itemsInSection.forEachIndexed { idx, contact ->
-                                            val firstChar = contact.displayName.firstOrNull()
-                                            val hasLetterName = firstChar != null && firstChar.isLetter()
-                                            val avatarColor = AVATAR_COLORS[abs(contact.displayName.hashCode()) % AVATAR_COLORS.size]
-                                            val primaryNumber = contact.phoneNumbers.firstOrNull()
+                            }
+                        }
 
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .combinedClickable(
-                                                        onClick = { onOpenContactDetail(contact) },
-                                                        onLongClick = {
-                                                            if (!primaryNumber.isNullOrBlank()) {
-                                                                copyPhoneNumber(primaryNumber)
-                                                            }
-                                                        },
-                                                        onLongClickLabel = "Copy phone number"
-                                                    )
-                                                    .padding(horizontal = 16.dp, vertical = 12.dp)
-                                                    .testTag("contact_row_${contact.id}"),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(40.dp)
-                                                        .clip(CircleShape)
-                                                        .background(avatarColor),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    if (hasLetterName) {
-                                                        Text(
-                                                            text = firstChar!!.uppercaseChar().toString(),
-                                                            style = MaterialTheme.typography.titleMedium.copy(
-                                                                fontWeight = FontWeight.Bold
-                                                            ),
-                                                            color = Color.White
-                                                        )
-                                                    } else {
-                                                        Icon(
-                                                            imageVector = Icons.Filled.Person,
-                                                            contentDescription = null,
-                                                            tint = Color.White,
-                                                            modifier = Modifier.size(20.dp)
-                                                        )
-                                                    }
+                        itemsIndexed(
+                            items = itemsInSection,
+                            key = { _, c -> c.id },
+                            contentType = { _, _ -> "contact_row" }
+                        ) { idx, contact ->
+                            val isFirst = idx == 0
+                            val isLast = idx == itemsInSection.lastIndex
+                            val firstChar = contact.displayName.firstOrNull()
+                            val hasLetterName = firstChar != null && firstChar.isLetter()
+                            val avatarColor = remember(contact.displayName) {
+                                AVATAR_COLORS[abs(contact.displayName.hashCode()) % AVATAR_COLORS.size]
+                            }
+                            val primaryNumber = contact.phoneNumbers.firstOrNull()
+
+                            GroupedGlassItemBox(isFirst = isFirst, isLast = isLast) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .combinedClickable(
+                                            onClick = { onOpenContactDetail(contact) },
+                                            onLongClick = {
+                                                if (!primaryNumber.isNullOrBlank()) {
+                                                    copyPhoneNumber(primaryNumber)
                                                 }
-                                                Spacer(modifier = Modifier.width(16.dp))
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = highlightContactQuery(contact.displayName, query),
-                                                        style = MaterialTheme.typography.titleMedium.copy(
-                                                            fontWeight = FontWeight.Normal,
-                                                            fontSize = 17.sp
-                                                        ),
-                                                        color = MaterialTheme.colorScheme.onSurface,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                    if (query.isNotBlank() && !primaryNumber.isNullOrBlank()) {
-                                                        Spacer(modifier = Modifier.height(2.dp))
-                                                        Text(
-                                                            text = highlightContactQuery(primaryNumber, query),
-                                                            style = MaterialTheme.typography.bodyMedium.copy(
-                                                                fontFamily = JetBrainsMono,
-                                                                fontSize = 13.sp
-                                                            ),
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                            if (idx < itemsInSection.lastIndex) {
-                                                HorizontalDivider(
-                                                    modifier = Modifier.padding(start = 72.dp, end = 16.dp),
-                                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
-                                                )
-                                            }
+                                            },
+                                            onLongClickLabel = "Copy phone number"
+                                        )
+                                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                                        .testTag("contact_row_${contact.id}"),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(CircleShape)
+                                            .background(avatarColor),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (hasLetterName) {
+                                            Text(
+                                                text = firstChar!!.uppercaseChar().toString(),
+                                                style = MaterialTheme.typography.titleMedium.copy(
+                                                    fontWeight = FontWeight.Bold
+                                                ),
+                                                color = Color.White
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Filled.Person,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(20.dp)
+                                            )
                                         }
                                     }
+                                    Spacer(modifier = Modifier.width(16.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = highlightContactQuery(contact.displayName, query),
+                                            style = MaterialTheme.typography.titleMedium.copy(
+                                                fontWeight = FontWeight.Medium,
+                                                fontSize = 16.5.sp
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (!primaryNumber.isNullOrBlank()) {
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = highlightContactQuery(primaryNumber, query),
+                                                style = MaterialTheme.typography.bodySmall.copy(
+                                                    fontFamily = JetBrainsMono,
+                                                    fontSize = 12.5.sp
+                                                ),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                                if (!isLast) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(start = 72.dp, end = 16.dp),
+                                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                                    )
                                 }
                             }
                         }

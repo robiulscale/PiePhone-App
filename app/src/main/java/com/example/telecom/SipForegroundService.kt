@@ -1,5 +1,6 @@
 package com.example.telecom
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,10 +8,12 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 
@@ -34,26 +37,38 @@ class SipForegroundService : Service() {
                 val caller = intent.getStringExtra(EXTRA_CALLER) ?: "Unknown Caller"
                 val account = intent.getStringExtra(EXTRA_ACCOUNT) ?: "SIP"
                 val notification = buildIncomingCallNotification(this, caller, account)
-                startWithType(INCOMING_NOTIFICATION_ID, notification)
+                startWithType(INCOMING_NOTIFICATION_ID, notification, includeMic = false)
             }
             else -> {
-                val title = intent?.getStringExtra(EXTRA_TITLE) ?: "MySoftphone SIP Active"
+                val title = intent?.getStringExtra(EXTRA_TITLE) ?: "PI Phone SIP Active"
                 val body = intent?.getStringExtra(EXTRA_BODY) ?: "Listening for incoming SIP calls"
                 val notification = buildOngoingNotification(this, title, body)
-                startWithType(ONGOING_NOTIFICATION_ID, notification)
+                val isCallActive = title.startsWith("Call:")
+                startWithType(ONGOING_NOTIFICATION_ID, notification, includeMic = isCallActive)
             }
         }
         return START_STICKY
     }
 
-    private fun startWithType(id: Int, notification: Notification) {
+    private fun startWithType(id: Int, notification: Notification, includeMic: Boolean) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            startForeground(
-                id,
-                notification,
+            val hasMicPerm = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            val fgsType = if (includeMic && hasMicPerm) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL or
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            )
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
+            }
+            runCatching {
+                startForeground(id, notification, fgsType)
+            }.onFailure {
+                runCatching {
+                    startForeground(id, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL)
+                }
+            }
         } else {
             startForeground(id, notification)
         }

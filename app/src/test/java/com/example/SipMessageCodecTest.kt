@@ -170,5 +170,33 @@ class SipMessageCodecTest {
         assertTrue(auth.contains("uri=\"sip:semux.io\""))
         assertTrue(auth.contains("qop=auth, nc=00000001"))
     }
+
+    @Test
+    fun `buildAuthorizationHeader matches RFC 2617 MD5 qop auth digest structure`() {
+        val raw401 = "SIP/2.0 401 Unauthorized\r\n" +
+            "WWW-Authenticate: Digest realm=\"testrealm@host.com\", qop=\"auth\", nonce=\"dcd98b7102dd2f0e8b11d0f600bfb0c093\", opaque=\"5ccc069c403ebaf9f0171e9517f40e41\"\r\n" +
+            "Content-Length: 0\r\n\r\n"
+        val resp = SipMessageCodec.parse(raw401) as ParsedSipMessage.Response
+        val challenge = SipMessageCodec.parseChallenge(resp)!!
+        val header = SipMessageCodec.buildAuthorizationHeader(
+            challenge = challenge,
+            username = "Mufasa",
+            password = "Circle Of Life",
+            method = "GET",
+            digestUri = "/dir/index.html"
+        )
+        val cnonce = Regex("""cnonce="([^"]+)"""").find(header)!!.groupValues[1]
+        val responseHex = Regex("""response="([^"]+)"""").find(header)!!.groupValues[1]
+        val ha1 = md5Hex("Mufasa:testrealm@host.com:Circle Of Life")
+        val ha2 = md5Hex("GET:/dir/index.html")
+        val expected = md5Hex("$ha1:dcd98b7102dd2f0e8b11d0f600bfb0c093:00000001:$cnonce:auth:$ha2")
+        assertEquals(expected, responseHex)
+        assertTrue(header.contains("""opaque="5ccc069c403ebaf9f0171e9517f40e41""""))
+    }
+
+    private fun md5Hex(input: String): String =
+        java.security.MessageDigest.getInstance("MD5")
+            .digest(input.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
 }
 

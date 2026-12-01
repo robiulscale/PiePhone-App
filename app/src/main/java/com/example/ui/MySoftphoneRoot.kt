@@ -9,26 +9,15 @@ import android.telecom.TelecomManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Dialpad
@@ -37,7 +26,6 @@ import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.Dialpad
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
@@ -52,15 +40,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -82,7 +66,11 @@ import com.example.ui.contacts.ContactsScreen
 import com.example.ui.dialer.DialerScreen
 import com.example.ui.history.HistoryScreen
 import com.example.ui.settings.SettingsScreen
+import com.example.ui.theme.GlassNavDestination
+import com.example.ui.theme.LiquidGlassBackdrop
+import com.example.ui.theme.LiquidGlassFloatingNavBar
 import com.example.ui.theme.MySoftphoneTheme
+import com.example.ui.theme.glassContainerColor
 import kotlinx.coroutines.launch
 
 const val ROUTE_DIALER = "dialer"
@@ -91,17 +79,10 @@ const val ROUTE_CONTACTS = "contacts"
 const val ROUTE_SETTINGS = "settings"
 const val ROUTE_ACCOUNTS = "accounts"
 
-private data class NavDestination(
-    val route: String,
-    val label: String,
-    val selectedIcon: ImageVector,
-    val unselectedIcon: ImageVector
-)
-
 private val NAV_DESTINATIONS = listOf(
-    NavDestination(ROUTE_DIALER, "Keypad", Icons.Filled.Dialpad, Icons.Outlined.Dialpad),
-    NavDestination(ROUTE_HISTORY, "Recents", Icons.Filled.History, Icons.Outlined.History),
-    NavDestination(ROUTE_CONTACTS, "Contacts", Icons.Filled.Contacts, Icons.Outlined.Contacts)
+    GlassNavDestination(ROUTE_DIALER, "Keypad", Icons.Filled.Dialpad, Icons.Outlined.Dialpad),
+    GlassNavDestination(ROUTE_HISTORY, "Recents", Icons.Filled.History, Icons.Outlined.History),
+    GlassNavDestination(ROUTE_CONTACTS, "Contacts", Icons.Filled.Contacts, Icons.Outlined.Contacts)
 )
 
 @Composable
@@ -113,17 +94,13 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val accounts by viewModel.accounts.collectAsStateWithLifecycle()
     val accountStates by viewModel.accountStates.collectAsStateWithLifecycle()
-    val dialInput by viewModel.dialInput.collectAsStateWithLifecycle()
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
     val hasContactsPermission by viewModel.hasContactsPermission.collectAsStateWithLifecycle()
-    val history by viewModel.callHistory.collectAsStateWithLifecycle()
+    val hasCallLogPermission by viewModel.hasCallLogPermission.collectAsStateWithLifecycle()
     val activeCall by viewModel.activeCall.collectAsStateWithLifecycle()
     val heldCalls by viewModel.heldCalls.collectAsStateWithLifecycle()
     val currentAudioRoute by viewModel.currentAudioRoute.collectAsStateWithLifecycle()
     val availableAudioRoutes by viewModel.availableAudioRoutes.collectAsStateWithLifecycle()
-    val recordings by viewModel.recordings.collectAsStateWithLifecycle()
-    val playingRecordingPath by viewModel.playingRecordingPath.collectAsStateWithLifecycle()
-    val diagnosticLogs by viewModel.diagnosticLogs.collectAsStateWithLifecycle()
     val isNetworkOnline by viewModel.isNetworkOnline.collectAsStateWithLifecycle()
     val isDefaultDialer by viewModel.isDefaultDialer.collectAsStateWithLifecycle()
 
@@ -153,16 +130,43 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
         viewModel.onContactsPermissionUpdated(granted)
     }
 
+    val callLogPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val readGranted = results[Manifest.permission.READ_CALL_LOG]
+            ?: (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED)
+        val writeGranted = results[Manifest.permission.WRITE_CALL_LOG]
+            ?: (ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_CALL_LOG) == PackageManager.PERMISSION_GRANTED)
+        viewModel.onCallLogPermissionUpdated(readGranted, writeGranted)
+    }
+
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasCameraPermission = granted
     }
 
+    val simAnswerMicPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.retryAutoRecordActiveCall()
+        } else {
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar("Allow Microphone permission for automatic call recording.")
+            }
+        }
+    }
+
     val sipCallPermissionsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
         hasCameraPermission = results[Manifest.permission.CAMERA] ?: hasCameraPermission
+        val readLogGranted = results[Manifest.permission.READ_CALL_LOG]
+            ?: (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED)
+        val writeLogGranted = results[Manifest.permission.WRITE_CALL_LOG]
+            ?: (ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_CALL_LOG) == PackageManager.PERMISSION_GRANTED)
+        viewModel.onCallLogPermissionUpdated(readLogGranted, writeLogGranted)
         val micGranted = results[Manifest.permission.RECORD_AUDIO]
             ?: (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
         if (micGranted) {
@@ -179,6 +183,11 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
         hasPhoneStatePermission = results[Manifest.permission.READ_PHONE_STATE] ?: hasPhoneStatePermission
+        val readLogGranted = results[Manifest.permission.READ_CALL_LOG]
+            ?: (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED)
+        val writeLogGranted = results[Manifest.permission.WRITE_CALL_LOG]
+            ?: (ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_CALL_LOG) == PackageManager.PERMISSION_GRANTED)
+        viewModel.onCallLogPermissionUpdated(readLogGranted, writeLogGranted)
         val callPhoneGranted = results[Manifest.permission.CALL_PHONE]
             ?: (ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED)
         if (callPhoneGranted) {
@@ -195,9 +204,26 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
         ActivityResultContracts.StartActivityForResult()
     ) {
         viewModel.refreshDefaultDialerStatus()
+        val readLogGranted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CALL_LOG
+        ) == PackageManager.PERMISSION_GRANTED
+        val writeLogGranted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.WRITE_CALL_LOG
+        ) == PackageManager.PERMISSION_GRANTED
+        viewModel.onCallLogPermissionUpdated(readLogGranted, writeLogGranted)
         coroutineScope.launch {
             if (SimCallManager.isDefaultDialer(context)) {
-                snackbarHostState.showSnackbar("MySoftphone is now your primary Phone dialer.")
+                snackbarHostState.showSnackbar("PI Phone is now your primary Phone dialer.")
+                if (!readLogGranted || !writeLogGranted) {
+                    callLogPermissionLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.READ_CALL_LOG,
+                            Manifest.permission.WRITE_CALL_LOG
+                        )
+                    )
+                }
             } else {
                 snackbarHostState.showSnackbar("Default dialer change was cancelled.")
             }
@@ -239,6 +265,15 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                     context,
                     Manifest.permission.READ_PHONE_STATE
                 ) == PackageManager.PERMISSION_GRANTED
+                val readLogGranted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.READ_CALL_LOG
+                ) == PackageManager.PERMISSION_GRANTED
+                val writeLogGranted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.WRITE_CALL_LOG
+                ) == PackageManager.PERMISSION_GRANTED
+                viewModel.onCallLogPermissionUpdated(readLogGranted, writeLogGranted)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -253,6 +288,15 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
             Manifest.permission.READ_CONTACTS
         ) == PackageManager.PERMISSION_GRANTED
         viewModel.onContactsPermissionUpdated(contactsGranted)
+        val readLogGranted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CALL_LOG
+        ) == PackageManager.PERMISSION_GRANTED
+        val writeLogGranted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.WRITE_CALL_LOG
+        ) == PackageManager.PERMISSION_GRANTED
+        viewModel.onCallLogPermissionUpdated(readLogGranted, writeLogGranted)
     }
 
     fun launchWithSipPermissions(needsVideo: Boolean, action: () -> Unit) {
@@ -265,11 +309,18 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 add(Manifest.permission.POST_NOTIFICATIONS)
             }
+            add(Manifest.permission.READ_CALL_LOG)
+            add(Manifest.permission.WRITE_CALL_LOG)
         }
         val missing = required.filter {
             ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
         }
+        val coreMissing = missing.any {
+            it == Manifest.permission.RECORD_AUDIO || (needsVideo && it == Manifest.permission.CAMERA)
+        }
         if (missing.isEmpty()) {
+            action()
+        } else if (!coreMissing) {
             action()
         } else {
             pendingSipAction = action
@@ -284,11 +335,16 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
             if (settings.recordingEnabled) {
                 add(Manifest.permission.RECORD_AUDIO)
             }
+            add(Manifest.permission.READ_CALL_LOG)
+            add(Manifest.permission.WRITE_CALL_LOG)
         }
         val missing = required.filter {
             ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
         }
-        if (missing.isEmpty()) {
+        val coreMissing = missing.any {
+            it == Manifest.permission.CALL_PHONE || it == Manifest.permission.READ_PHONE_STATE
+        }
+        if (missing.isEmpty() || !coreMissing) {
             action()
         } else {
             pendingSimAction = action
@@ -329,7 +385,9 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
         fun openMakeCallsWith(number: String) {
             val clean = number.trim()
             if (clean.isBlank()) {
-                val recentNumber = history.firstOrNull()?.remoteNumberOrUri?.removePrefix("tel:")
+                val recentNumber = viewModel.callHistory.value.firstOrNull()
+                    ?.remoteNumberOrUri
+                    ?.removePrefix("tel:")
                 if (!recentNumber.isNullOrBlank()) {
                     viewModel.setDialInput(recentNumber)
                 } else {
@@ -342,17 +400,18 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
             pendingCallTarget = clean
         }
 
-        Box(modifier = Modifier.fillMaxSize()) {
+        LiquidGlassBackdrop(modifier = Modifier.fillMaxSize()) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val useRail = maxWidth >= 600.dp
 
                 Scaffold(
-                    containerColor = MaterialTheme.colorScheme.background,
+                    containerColor = Color.Transparent,
                     contentWindowInsets = WindowInsets.safeDrawing,
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     bottomBar = {
                         if (!useRail && showMainTabs) {
-                            OneUiBottomTabBar(
+                            LiquidGlassFloatingNavBar(
+                                destinations = NAV_DESTINATIONS,
                                 currentRoute = currentRoute,
                                 onSelectTab = ::navigateTo
                             )
@@ -365,7 +424,9 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                             .padding(innerPadding)
                     ) {
                         if (useRail && showMainTabs) {
-                            NavigationRail {
+                            NavigationRail(
+                                containerColor = glassContainerColor(elevated = false)
+                            ) {
                                 NAV_DESTINATIONS.forEach { dest ->
                                     val selected = currentRoute == dest.route
                                     NavigationRailItem(
@@ -387,12 +448,19 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                         NavHost(
                             navController = navController,
                             startDestination = ROUTE_DIALER,
+                            enterTransition = { fadeIn(tween(180)) },
+                            exitTransition = { fadeOut(tween(130)) },
+                            popEnterTransition = { fadeIn(tween(180)) },
+                            popExitTransition = { fadeOut(tween(130)) },
                             modifier = Modifier.weight(1f)
                         ) {
                             composable(ROUTE_DIALER) {
+                                val dialInput by viewModel.dialInput.collectAsStateWithLifecycle()
                                 DialerScreen(
                                     dialInput = dialInput,
                                     contacts = contacts,
+                                    accounts = accounts,
+                                    accountStates = accountStates,
                                     isDefaultDialer = isDefaultDialer,
                                     onDigitPress = viewModel::appendDialDigit,
                                     onDialInputChanged = viewModel::setDialInput,
@@ -415,9 +483,20 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                             }
 
                             composable(ROUTE_HISTORY) {
+                                val history by viewModel.callHistory.collectAsStateWithLifecycle()
                                 HistoryScreen(
                                     history = history,
+                                    contacts = contacts,
                                     isDefaultDialer = isDefaultDialer,
+                                    hasCallLogPermission = hasCallLogPermission,
+                                    onRequestCallLogPermission = {
+                                        callLogPermissionLauncher.launch(
+                                            arrayOf(
+                                                Manifest.permission.READ_CALL_LOG,
+                                                Manifest.permission.WRITE_CALL_LOG
+                                            )
+                                        )
+                                    },
                                     onCallClick = { target -> openMakeCallsWith(target) },
                                     onLoadToDialer = { number ->
                                         viewModel.setDialInput(number)
@@ -449,6 +528,9 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                             }
 
                             composable(ROUTE_SETTINGS) {
+                                val recordings by viewModel.recordings.collectAsStateWithLifecycle()
+                                val playingRecordingPath by viewModel.playingRecordingPath.collectAsStateWithLifecycle()
+                                val diagnosticLogs by viewModel.diagnosticLogs.collectAsStateWithLifecycle()
                                 SettingsScreen(
                                     settings = settings,
                                     accounts = accounts,
@@ -457,12 +539,8 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                                     playingRecordingPath = playingRecordingPath,
                                     diagnosticLogs = diagnosticLogs,
                                     isKeystoreReady = viewModel.isKeystoreReady(),
-                                    isAnalyticsEnabled = viewModel.isAnalyticsEnabled(),
-                                    isAnalyticsMeasurementConfigured = viewModel.isAnalyticsMeasurementConfigured(),
-                                    isDefaultDialer = isDefaultDialer,
                                     onNavigateBack = { navController.popBackStack() },
                                     onOpenAccounts = { navController.navigate(ROUTE_ACCOUNTS) },
-                                    onRequestDefaultDialer = ::requestDefaultDialerRole,
                                     onUpdateSettings = viewModel::updateSettings,
                                     onRefreshRecordings = viewModel::refreshRecordings,
                                     onTogglePlayRecording = viewModel::togglePlayRecording,
@@ -474,6 +552,7 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                             }
 
                             composable(ROUTE_ACCOUNTS) {
+                                val diagnosticLogs by viewModel.diagnosticLogs.collectAsStateWithLifecycle()
                                 AccountsScreen(
                                     accounts = accounts,
                                     accountStates = accountStates,
@@ -486,7 +565,9 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                                     onSetDefault = viewModel::setDefaultAccount,
                                     onDeleteAccount = viewModel::deleteAccount,
                                     onReregisterAll = viewModel::reregisterAllAccounts,
-                                    onReregisterAccount = viewModel::reregisterAccount
+                                    onReregisterAccount = viewModel::reregisterAccount,
+                                    onFetchBalance = { acc -> viewModel.fetchAccountBalance(acc, silent = false) },
+                                    onSavePortalBalance = viewModel::updateAccountBalanceFromPortal
                                 )
                             }
                         }
@@ -494,13 +575,14 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                 }
             }
 
-            // Samsung One UI Contact Detail screen (from Keypad suggestions or Contacts)
+            // Contact Detail overlay screen
             AnimatedVisibility(
                 visible = selectedContactForDetail != null,
-                enter = fadeIn(),
-                exit = fadeOut()
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(140))
             ) {
                 selectedContactForDetail?.let { contact ->
+                    val history by viewModel.callHistory.collectAsStateWithLifecycle()
                     ContactDetailScreen(
                         contact = contact,
                         history = history,
@@ -520,7 +602,7 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                 }
             }
 
-            // Samsung One UI "Make calls with" bottom picker showing SIM 1, SIM 2 & SIP accounts
+            // "Make calls with" bottom picker showing SIM 1, SIM 2 & SIP accounts
             pendingCallTarget?.let { target ->
                 MakeCallsWithSheet(
                     targetNumber = target,
@@ -575,6 +657,13 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                         onAnswerCall = { video ->
                             if (call.isSimCall) {
                                 viewModel.answerIncomingCall(false)
+                                val micGranted = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (settings.recordingEnabled && !micGranted) {
+                                    simAnswerMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
                             } else {
                                 launchWithSipPermissions(needsVideo = video) {
                                     viewModel.answerIncomingCall(video)
@@ -594,64 +683,6 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                         onAcceptRecordingConsentAndStart = viewModel::acceptRecordingConsentAndStart,
                         onBlindTransfer = viewModel::performBlindTransfer,
                         onAttendedTransfer = viewModel::performAttendedTransfer
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun OneUiBottomTabBar(
-    currentRoute: String,
-    onSelectTab: (String) -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.background)
-            .navigationBarsPadding()
-            .height(54.dp)
-            .padding(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        NAV_DESTINATIONS.forEach { dest ->
-            val selected = currentRoute == dest.route
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable { onSelectTab(dest.route) }
-                    .testTag("nav_${dest.route}"),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Text(
-                        text = dest.label,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 15.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                        ),
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.onSurface
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Box(
-                        modifier = Modifier
-                            .width(if (selected) 56.dp else 0.dp)
-                            .height(2.5.dp)
-                            .background(
-                                color = if (selected) MaterialTheme.colorScheme.onSurface else androidx.compose.ui.graphics.Color.Transparent,
-                                shape = RoundedCornerShape(999.dp)
-                            )
                     )
                 }
             }

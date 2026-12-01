@@ -22,7 +22,8 @@ import java.io.FileInputStream
  */
 object CallRecordingStorage {
 
-    private const val PUBLIC_SUBFOLDER = "MySoftphone"
+    private const val PUBLIC_SUBFOLDER = "PI Phone"
+    private const val LEGACY_PUBLIC_SUBFOLDER = "MySoftphone"
 
     fun tempRecordingsDir(context: Context): File {
         return File(context.filesDir, "recordings").apply {
@@ -160,8 +161,8 @@ object CallRecordingStorage {
             MediaStore.Audio.Media.DATE_MODIFIED,
             MediaStore.Audio.Media.RELATIVE_PATH
         )
-        val selection = "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?"
-        val args = arrayOf("%$PUBLIC_SUBFOLDER%")
+        val selection = "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ? OR ${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?"
+        val args = arrayOf("%$PUBLIC_SUBFOLDER%", "%$LEGACY_PUBLIC_SUBFOLDER%")
         val sortOrder = "${MediaStore.Audio.Media.DATE_MODIFIED} DESC"
 
         resolver.query(collection, projection, selection, args, sortOrder)?.use { cursor ->

@@ -75,7 +75,7 @@ class SoftphoneConnectionService : ConnectionService() {
             runCatching {
                 val telecom = context.getSystemService(Context.TELECOM_SERVICE) as TelecomManager
                 val handle = phoneAccountHandle(context)
-                val builder = PhoneAccount.builder(handle, "MySoftphone SIP")
+                val builder = PhoneAccount.builder(handle, "PI Phone SIP")
                     .setCapabilities(
                         PhoneAccount.CAPABILITY_SELF_MANAGED or
                             PhoneAccount.CAPABILITY_SUPPORTS_VIDEO_CALLING

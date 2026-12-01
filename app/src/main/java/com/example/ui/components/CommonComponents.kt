@@ -6,7 +6,9 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,8 +22,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -42,6 +42,9 @@ import com.example.core.model.RegistrationStatus
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.CoralDanger
 import com.example.ui.theme.EmeraldCall
+import com.example.ui.theme.LiquidGlassCard
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.glassBorderBrush
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -52,6 +55,7 @@ fun RegistrationStatusPill(
     modifier: Modifier = Modifier,
     compact: Boolean = false
 ) {
+    val isDark = LocalIsDarkTheme.current
     val targetColor = when (status) {
         RegistrationStatus.REGISTERED -> EmeraldCall
         RegistrationStatus.REGISTERING -> AmberWarning
@@ -74,7 +78,8 @@ fun RegistrationStatusPill(
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(999.dp),
-        color = dotColor.copy(alpha = 0.14f)
+        color = dotColor.copy(alpha = if (isDark) 0.18f else 0.13f),
+        border = BorderStroke(0.8.dp, dotColor.copy(alpha = 0.35f))
     ) {
         Row(
             modifier = Modifier.padding(
@@ -111,11 +116,8 @@ fun EmptyStatePanel(
     onAction: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    Card(
+    LiquidGlassCard(
         modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-        ),
         shape = MaterialTheme.shapes.large
     ) {
         Column(
@@ -127,15 +129,16 @@ fun EmptyStatePanel(
         ) {
             Box(
                 modifier = Modifier
-                    .size(56.dp)
+                    .size(58.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                    .border(BorderStroke(1.dp, glassBorderBrush()), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(28.dp)
                 )
             }

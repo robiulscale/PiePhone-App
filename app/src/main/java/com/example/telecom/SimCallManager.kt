@@ -1,13 +1,19 @@
 package com.example.telecom
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.OutcomeReceiver
+import android.provider.ContactsContract
 import android.telecom.Call
 import android.telecom.CallAudioState
+import android.telecom.CallEndpoint
+import android.telecom.CallEndpointException
 import android.telecom.InCallService
 import android.telecom.PhoneAccount
 import android.telecom.PhoneAccountHandle
@@ -15,19 +21,27 @@ import android.telecom.TelecomManager
 import android.telecom.VideoProfile
 import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
+import androidx.annotation.RequiresApi
+import androidx.core.content.ContextCompat
 import com.example.core.model.ActiveCallSession
 import com.example.core.model.AudioRoute
 import com.example.core.model.CallDirection
 import com.example.core.model.CallOutcome
 import com.example.core.model.CallState
 import com.example.sip.CompletedCallRecord
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 data class SimSlotOption(
     val handle: PhoneAccountHandle,
@@ -74,6 +88,9 @@ class SimCallManager(private val context: Context) {
     private val _completedSimCalls = MutableSharedFlow<CompletedCallRecord>(extraBufferCapacity = 8)
     val completedSimCalls: SharedFlow<CompletedCallRecord> = _completedSimCalls.asSharedFlow()
 
+    private val lookupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val contactNameCache = ConcurrentHashMap<String, String>()
+
     private var inCallService: InCallService? = null
     private var currentTelecomCall: Call? = null
     private var currentCallId: String = ""
@@ -82,6 +99,8 @@ class SimCallManager(private val context: Context) {
     private var currentIsMuted: Boolean = false
     private var currentIsRecording: Boolean = false
     private var currentRecordingPath: String? = null
+    private var api34AvailableEndpoints: List<Any> = emptyList()
+    private val endpointExecutor = Executors.newSingleThreadExecutor()
 
     private val callCallback = object : Call.Callback() {
         override fun onStateChanged(call: Call, state: Int) {
@@ -111,17 +130,25 @@ class SimCallManager(private val context: Context) {
         currentIsMuted = false
         currentIsRecording = false
         currentRecordingPath = null
-        currentDirection = if (call.state == Call.STATE_RINGING) {
-            CallDirection.INCOMING
+        currentDirection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            when (call.details?.callDirection) {
+                Call.Details.DIRECTION_INCOMING -> CallDirection.INCOMING
+                Call.Details.DIRECTION_OUTGOING -> CallDirection.OUTGOING
+                else -> if (call.state == Call.STATE_RINGING) CallDirection.INCOMING else CallDirection.OUTGOING
+            }
         } else {
-            CallDirection.OUTGOING
+            if (call.state == Call.STATE_RINGING) CallDirection.INCOMING else CallDirection.OUTGOING
         }
         call.registerCallback(callCallback)
         syncCallState(call)
 
         if (call.state == Call.STATE_RINGING) {
             val number = call.details?.handle?.schemeSpecificPart ?: "Incoming Call"
-            SipForegroundService.notifyIncomingCall(context, number, "SIM")
+            val cached = contactNameCache[normalizeLookupKey(number)]
+            val initialCaller = cached
+                ?: call.details?.callerDisplayName?.takeIf { it.isNotBlank() }
+                ?: number
+            SipForegroundService.notifyIncomingCall(context, initialCaller, "SIM")
         }
     }
 
@@ -156,17 +183,22 @@ class SimCallManager(private val context: Context) {
             }
             currentIsRecording = false
             currentRecordingPath = null
+            api34AvailableEndpoints = emptyList()
+            _simAudioRoute.value = AudioRoute.EARPIECE
+            _simAvailableRoutes.value = listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER)
         }
     }
 
     fun onAudioStateChanged(audioState: CallAudioState) {
         currentIsMuted = audioState.isMuted
+        @Suppress("DEPRECATION")
         _simAudioRoute.value = when (audioState.route) {
             CallAudioState.ROUTE_SPEAKER -> AudioRoute.SPEAKER
             CallAudioState.ROUTE_BLUETOOTH -> AudioRoute.BLUETOOTH
             CallAudioState.ROUTE_WIRED_HEADSET -> AudioRoute.WIRED_HEADSET
             else -> AudioRoute.EARPIECE
         }
+        @Suppress("DEPRECATION")
         val mask = audioState.supportedRouteMask
         val routes = buildList {
             add(AudioRoute.EARPIECE)
@@ -180,6 +212,72 @@ class SimCallManager(private val context: Context) {
             audioRoute = _simAudioRoute.value,
             isSpeakerOn = _simAudioRoute.value == AudioRoute.SPEAKER
         )
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    fun onCallEndpointChanged(endpoint: CallEndpoint) {
+        val mapped = mapEndpointTypeToRoute(endpoint.endpointType) ?: return
+        _simAudioRoute.value = mapped
+        _activeSimCall.value = _activeSimCall.value?.copy(
+            isMuted = currentIsMuted,
+            audioRoute = mapped,
+            isSpeakerOn = mapped == AudioRoute.SPEAKER
+        )
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    fun onAvailableCallEndpointsChanged(endpoints: List<CallEndpoint>) {
+        api34AvailableEndpoints = endpoints
+        val routes = buildList {
+            endpoints.forEach { endpoint ->
+                mapEndpointTypeToRoute(endpoint.endpointType)?.let { route ->
+                    if (!contains(route)) add(route)
+                }
+            }
+        }.ifEmpty { listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER) }
+        _simAvailableRoutes.value = routes
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private fun mapEndpointTypeToRoute(endpointType: Int): AudioRoute? = when (endpointType) {
+        CallEndpoint.TYPE_SPEAKER -> AudioRoute.SPEAKER
+        CallEndpoint.TYPE_BLUETOOTH -> AudioRoute.BLUETOOTH
+        CallEndpoint.TYPE_WIRED_HEADSET -> AudioRoute.WIRED_HEADSET
+        CallEndpoint.TYPE_EARPIECE -> AudioRoute.EARPIECE
+        else -> null
+    }
+
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private fun requestApi34EndpointChange(service: InCallService, route: AudioRoute): Boolean {
+        val targetType = when (route) {
+            AudioRoute.SPEAKER -> CallEndpoint.TYPE_SPEAKER
+            AudioRoute.BLUETOOTH -> CallEndpoint.TYPE_BLUETOOTH
+            AudioRoute.WIRED_HEADSET -> CallEndpoint.TYPE_WIRED_HEADSET
+            AudioRoute.EARPIECE -> CallEndpoint.TYPE_EARPIECE
+        }
+        val endpoint = api34AvailableEndpoints
+            .filterIsInstance<CallEndpoint>()
+            .firstOrNull { it.endpointType == targetType }
+            ?: return false
+
+        service.requestCallEndpointChange(
+            endpoint,
+            endpointExecutor,
+            object : OutcomeReceiver<Void, CallEndpointException> {
+                override fun onResult(result: Void?) {
+                    _simAudioRoute.value = route
+                    _activeSimCall.value = _activeSimCall.value?.copy(
+                        audioRoute = route,
+                        isSpeakerOn = route == AudioRoute.SPEAKER
+                    )
+                }
+
+                override fun onError(error: CallEndpointException) {
+                    // Fallback ignored; Telecom callback keeps authoritative state
+                }
+            }
+        )
+        return true
     }
 
     @SuppressLint("MissingPermission")
@@ -265,6 +363,12 @@ class SimCallManager(private val context: Context) {
             }
             telecomManager.placeCall(uri, extras)
         }.recoverCatching {
+            if (simHandle != null) {
+                telecomManager.placeCall(uri, Bundle())
+            } else {
+                throw it
+            }
+        }.recoverCatching {
             val dialIntent = Intent(Intent.ACTION_CALL, uri).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK
                 if (simHandle != null) {
@@ -304,22 +408,49 @@ class SimCallManager(private val context: Context) {
     }
 
     fun toggleSimSpeaker() {
-        val next = if (_simAudioRoute.value == AudioRoute.SPEAKER) {
-            CallAudioState.ROUTE_WIRED_OR_EARPIECE
+        val nextRoute = if (_simAudioRoute.value == AudioRoute.SPEAKER) {
+            val routes = _simAvailableRoutes.value
+            when {
+                routes.contains(AudioRoute.BLUETOOTH) -> AudioRoute.BLUETOOTH
+                routes.contains(AudioRoute.WIRED_HEADSET) -> AudioRoute.WIRED_HEADSET
+                else -> AudioRoute.EARPIECE
+            }
         } else {
-            CallAudioState.ROUTE_SPEAKER
+            AudioRoute.SPEAKER
         }
-        inCallService?.setAudioRoute(next)
+        selectSimAudioRoute(nextRoute)
     }
 
     fun selectSimAudioRoute(route: AudioRoute) {
-        val mask = when (route) {
-            AudioRoute.SPEAKER -> CallAudioState.ROUTE_SPEAKER
-            AudioRoute.BLUETOOTH -> CallAudioState.ROUTE_BLUETOOTH
-            AudioRoute.WIRED_HEADSET -> CallAudioState.ROUTE_WIRED_HEADSET
-            AudioRoute.EARPIECE -> CallAudioState.ROUTE_EARPIECE
+        val service = inCallService ?: return
+        val requestedModern = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            runCatching { requestApi34EndpointChange(service, route) }.getOrDefault(false)
+        } else {
+            false
         }
-        inCallService?.setAudioRoute(mask)
+        if (!requestedModern) {
+            @Suppress("DEPRECATION")
+            val mask = when (route) {
+                AudioRoute.SPEAKER -> CallAudioState.ROUTE_SPEAKER
+                AudioRoute.BLUETOOTH -> CallAudioState.ROUTE_BLUETOOTH
+                AudioRoute.WIRED_HEADSET -> CallAudioState.ROUTE_WIRED_HEADSET
+                AudioRoute.EARPIECE -> {
+                    val routes = _simAvailableRoutes.value
+                    if (routes.contains(AudioRoute.WIRED_HEADSET)) {
+                        CallAudioState.ROUTE_WIRED_OR_EARPIECE
+                    } else {
+                        CallAudioState.ROUTE_EARPIECE
+                    }
+                }
+            }
+            @Suppress("DEPRECATION")
+            service.setAudioRoute(mask)
+        }
+        _simAudioRoute.value = route
+        _activeSimCall.value = _activeSimCall.value?.copy(
+            audioRoute = route,
+            isSpeakerOn = route == AudioRoute.SPEAKER
+        )
     }
 
     fun sendSimDtmf(digit: Char) {
@@ -354,16 +485,22 @@ class SimCallManager(private val context: Context) {
         }
 
         val number = call.details?.handle?.schemeSpecificPart ?: "Unknown"
-        val displayName = call.details?.callerDisplayName?.takeIf { it.isNotBlank() } ?: number
+        val lookupKey = normalizeLookupKey(number)
+        val cachedName = contactNameCache[lookupKey]
+        val telecomDisplayName = call.details?.callerDisplayName?.takeIf {
+            it.isNotBlank() && !it.equals(number, ignoreCase = true)
+        }
+        val displayName = cachedName ?: telecomDisplayName ?: number
         val simLabel = runCatching {
             val handle = call.details?.accountHandle
             val matching = getSimSlots().firstOrNull { it.handle == handle }
             matching?.label ?: handle?.let { telecomManager.getPhoneAccount(it)?.label?.toString() }
         }.getOrNull()?.takeIf { it.isNotBlank() } ?: "SIM"
 
+        val callIdSnapshot = currentCallId
         _activeSimCall.value = ActiveCallSession(
-            callId = currentCallId,
-            sipCallId = currentCallId,
+            callId = callIdSnapshot,
+            sipCallId = callIdSnapshot,
             accountId = SIM_ACCOUNT_ID,
             accountName = simLabel,
             remoteUri = "tel:$number",
@@ -381,6 +518,85 @@ class SimCallManager(private val context: Context) {
             negotiatedCodec = "Cellular SIM",
             statusMessage = mappedState.label
         )
+
+        if (cachedName == null && number.isNotBlank() && number != "Unknown") {
+            val isRinging = mappedState == CallState.RINGING_INCOMING
+            lookupScope.launch {
+                val resolved = queryContactName(number)
+                if (!resolved.isNullOrBlank()) {
+                    contactNameCache[lookupKey] = resolved
+                    val active = _activeSimCall.value
+                    if (active != null && active.callId == callIdSnapshot && active.remoteDisplayName != resolved) {
+                        _activeSimCall.value = active.copy(remoteDisplayName = resolved)
+                        if (isRinging) {
+                            SipForegroundService.notifyIncomingCall(context, resolved, simLabel)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun normalizeLookupKey(raw: String): String {
+        val digits = raw.filter { it.isDigit() }
+        return if (digits.length >= 10) digits.takeLast(10) else raw.trim()
+    }
+
+    private fun queryContactName(rawNumber: String): String? {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            return null
+        }
+        val clean = rawNumber.trim()
+        if (clean.isBlank()) return null
+
+        // 1. Primary fast lookup via Android PhoneLookup (handles country code formatting automatically)
+        runCatching {
+            val uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(clean))
+            context.contentResolver.query(
+                uri,
+                arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val name = cursor.getString(0)?.trim()
+                    if (!name.isNullOrBlank()) return name
+                }
+            }
+        }
+
+        // 2. Fallback: match last 10/8 digits across CommonDataKinds.Phone
+        val targetDigits = clean.filter { it.isDigit() }
+        val tail = when {
+            targetDigits.length >= 10 -> targetDigits.takeLast(10)
+            targetDigits.length >= 7 -> targetDigits
+            else -> return null
+        }
+        runCatching {
+            context.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER
+                ),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                while (cursor.moveToNext()) {
+                    val name = if (nameIdx >= 0) cursor.getString(nameIdx)?.trim() else null
+                    val num = if (numIdx >= 0) cursor.getString(numIdx).orEmpty() else ""
+                    val numDigits = num.filter { it.isDigit() }
+                    if (!name.isNullOrBlank() && numDigits.endsWith(tail)) {
+                        return name
+                    }
+                }
+            }
+        }
+        return null
     }
 
     companion object {

@@ -49,6 +49,7 @@ import com.example.ui.theme.EmeraldCall
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.SimOneBlue
 import com.example.ui.theme.SimTwoPurple
+import com.example.ui.theme.glassContainerColor
 
 /**
  * Samsung One UI-style "Make calls with" bottom sheet listing SIM 1, SIM 2,
@@ -74,8 +75,8 @@ fun MakeCallsWithSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+        containerColor = glassContainerColor(elevated = true, alphaBoost = 0.16f),
         dragHandle = null
     ) {
         Column(
