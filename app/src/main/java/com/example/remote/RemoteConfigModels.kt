@@ -60,6 +60,22 @@ data class SocialLinkItem(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class AppUpdateRelease(
+    @DocumentId val id: String = "",
+    val versionCode: Long = 1L,
+    val versionName: String = "1.0",
+    val forceUpdate: Boolean = false,
+    val title: String = "",
+    val message: String = "",
+    val downloadUrl: String = "",
+    val active: Boolean = true,
+    val authorUid: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
 sealed interface RemoteUiState<out T> {
     data object Loading : RemoteUiState<Nothing>
     data class Success<T>(val data: T) : RemoteUiState<T>

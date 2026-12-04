@@ -146,7 +146,7 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
 
     var dismissedNoticeId by remember { mutableStateOf<String?>(null) }
     var dismissedAnnouncementSig by remember { mutableStateOf<String?>(null) }
-    var dismissedUpdateVersion by remember { mutableStateOf<Long?>(null) }
+    var dismissedUpdateSig by remember { mutableStateOf<String?>(null) }
     var dismissedMaintenance by remember { mutableStateOf(false) }
 
     var hasCameraPermission by remember {
@@ -804,6 +804,12 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                     null
                 }
 
+                val updateSig = if (cfg != null && cfg.latestVersionCode > BuildConfig.VERSION_CODE) {
+                    "${cfg.latestVersionCode}|${cfg.updateTitle}|${cfg.updateMessage}|${cfg.updateUrl}"
+                } else {
+                    null
+                }
+
                 when {
                     cfg != null && cfg.maintenanceEnabled && !dismissedMaintenance -> {
                         CenterRemoteModalBanner(
@@ -821,8 +827,8 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                     }
 
                     cfg != null &&
-                        cfg.latestVersionCode > BuildConfig.VERSION_CODE &&
-                        (cfg.forceUpdate || dismissedUpdateVersion != cfg.latestVersionCode) -> {
+                        updateSig != null &&
+                        (cfg.forceUpdate || dismissedUpdateSig != updateSig) -> {
                         val hasLink = cfg.updateUrl.startsWith("http")
                         CenterRemoteModalBanner(
                             icon = Icons.Filled.SystemUpdate,
@@ -841,7 +847,7 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                             },
                             skipLabel = if (cfg.forceUpdate) null else "Skip",
                             onSkip = if (cfg.forceUpdate) null else {
-                                { dismissedUpdateVersion = cfg.latestVersionCode }
+                                { dismissedUpdateSig = updateSig }
                             }
                         )
                     }

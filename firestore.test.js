@@ -287,3 +287,70 @@ test("Social links: Admin CRUD and client enabled==true query succeed; non-admin
   );
   await assertSucceeds(adminDb.collection("social_links").doc("tg_hidden").delete());
 });
+
+test("App updates history: Admin CRUD, pause/activate, delete, and client active==true query succeed; non-admin mutations fail", async () => {
+  const adminDb = adminContext().firestore();
+  const created = new Date(Date.now() - 4000);
+
+  await assertSucceeds(
+    adminDb.collection("app_updates").doc("upd_v2").set({
+      versionCode: 2,
+      versionName: "1.1",
+      forceUpdate: false,
+      title: "Pi Phone v1.1 Update",
+      message: "Improved call audio clarity",
+      downloadUrl: "https://robiulislam.pro.bd/",
+      active: true,
+      authorUid: ADMIN_UID,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    adminDb.collection("app_updates").doc("upd_v3_paused").set({
+      versionCode: 3,
+      versionName: "1.2",
+      forceUpdate: true,
+      title: "Pi Phone v1.2 Beta",
+      message: "Paused rollout",
+      downloadUrl: "",
+      active: false,
+      authorUid: ADMIN_UID,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const regularDb = regularUserContext().firestore();
+
+  await assertSucceeds(
+    unauthDb.collection("app_updates").where("active", "==", true).get()
+  );
+  await assertFails(unauthDb.collection("app_updates").get());
+  await assertFails(regularDb.collection("app_updates").doc("upd_v3_paused").get());
+  await assertFails(
+    regularDb.collection("app_updates").doc("upd_v2").update({
+      active: false,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(regularDb.collection("app_updates").doc("upd_v2").delete());
+
+  // Admin can pause, edit, and delete history items; createdAt immutable
+  await assertFails(
+    adminDb.collection("app_updates").doc("upd_v2").update({
+      createdAt: new Date(Date.now() - 1000),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("app_updates").doc("upd_v2").update({
+      active: false,
+      message: "Updated release notes",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(adminDb.collection("app_updates").doc("upd_v3_paused").delete());
+});

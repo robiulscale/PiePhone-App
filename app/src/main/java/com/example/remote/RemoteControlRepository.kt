@@ -194,6 +194,38 @@ class RemoteControlRepository(
         )
     }
 
+    fun observeAllUpdateReleasesForAdmin(): Flow<List<AppUpdateRelease>> = flow {
+        val uid = auth.currentUser?.uid
+        if (uid.isNullOrBlank()) {
+            emitAll(emptyFlow())
+            return@flow
+        }
+        emitAll(
+            db.collection(COLLECTION_APP_UPDATES)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        AppUpdateRelease::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    if (auth.currentUser?.uid == uid) {
+                        handleFirestoreError(
+                            firestoreError ?: error,
+                            OperationType.LIST,
+                            COLLECTION_APP_UPDATES
+                        )
+                    }
+                    throw error
+                }
+        )
+    }
+
     suspend fun saveGlobalConfig(
         latestVersionCode: Long,
         latestVersionName: String,
@@ -519,11 +551,258 @@ class RemoteControlRepository(
         }
     }
 
+    private suspend fun readCurrentGlobalConfigOrDefault(): RemoteAppConfig {
+        val snap = db.collection(COLLECTION_APP_CONFIG).document(DOC_GLOBAL_CONFIG).get().await()
+        return if (snap.exists()) {
+            snap.toObject(
+                RemoteAppConfig::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ) ?: RemoteAppConfig()
+        } else {
+            RemoteAppConfig()
+        }
+    }
+
+    private suspend fun pauseOtherActiveUpdateReleases(exceptId: String? = null) {
+        val activeDocs = db.collection(COLLECTION_APP_UPDATES)
+            .whereEqualTo("active", true)
+            .get()
+            .await()
+        if (activeDocs.isEmpty) return
+        val batch = db.batch()
+        var hasUpdates = false
+        for (doc in activeDocs.documents) {
+            if (doc.id != exceptId) {
+                batch.update(
+                    doc.reference,
+                    mapOf(
+                        "active" to false,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                hasUpdates = true
+            }
+        }
+        if (hasUpdates) {
+            batch.commit().await()
+        }
+    }
+
+    suspend fun publishUpdateRelease(
+        versionCode: Long,
+        versionName: String,
+        forceUpdate: Boolean,
+        title: String,
+        message: String,
+        downloadUrl: String
+    ): Result<Unit> {
+        var docPath = COLLECTION_APP_UPDATES
+        return try {
+            val uid = requireAdminUid()
+            val cleanVerName = versionName.trim().ifBlank { "1.0" }
+            val cleanTitle = title.trim().ifBlank { "Pi Phone v$cleanVerName Update" }
+            val cleanMessage = message.trim()
+            val cleanUrl = normalizeHttpUrl(downloadUrl)
+
+            require(versionCode in 1L..1_000_000L) { "Version code must be between 1 and 1,000,000." }
+            require(cleanVerName.length in 1..32) { "Version name must be 1 to 32 characters." }
+            require(cleanTitle.length in 1..120) { "Update title must be 1 to 120 characters." }
+            require(cleanMessage.length <= 1000) { "Update message must be 1000 characters or fewer." }
+            validateHttpUrlOrEmpty(cleanUrl, "Update URL")
+
+            pauseOtherActiveUpdateReleases()
+
+            val docRef = db.collection(COLLECTION_APP_UPDATES).document()
+            docPath = docRef.path
+            docRef.set(
+                mapOf(
+                    "versionCode" to versionCode,
+                    "versionName" to cleanVerName,
+                    "forceUpdate" to forceUpdate,
+                    "title" to cleanTitle,
+                    "message" to cleanMessage,
+                    "downloadUrl" to cleanUrl,
+                    "active" to true,
+                    "authorUid" to uid,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            val baseCfg = readCurrentGlobalConfigOrDefault()
+            saveGlobalConfigModel(
+                baseCfg.copy(
+                    latestVersionCode = versionCode,
+                    latestVersionName = cleanVerName,
+                    forceUpdate = forceUpdate,
+                    updateTitle = cleanTitle,
+                    updateMessage = cleanMessage,
+                    updateUrl = cleanUrl
+                )
+            ).getOrThrow()
+
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateUpdateRelease(
+        releaseId: String,
+        versionCode: Long,
+        versionName: String,
+        forceUpdate: Boolean,
+        title: String,
+        message: String,
+        downloadUrl: String,
+        active: Boolean
+    ): Result<Unit> {
+        val docPath = "$COLLECTION_APP_UPDATES/$releaseId"
+        return try {
+            requireAdminUid()
+            require(releaseId.isNotBlank()) { "Update ID must not be blank." }
+            val cleanVerName = versionName.trim().ifBlank { "1.0" }
+            val cleanTitle = title.trim().ifBlank { "Pi Phone v$cleanVerName Update" }
+            val cleanMessage = message.trim()
+            val cleanUrl = normalizeHttpUrl(downloadUrl)
+
+            require(versionCode in 1L..1_000_000L) { "Version code must be between 1 and 1,000,000." }
+            require(cleanVerName.length in 1..32) { "Version name must be 1 to 32 characters." }
+            require(cleanTitle.length in 1..120) { "Update title must be 1 to 120 characters." }
+            require(cleanMessage.length <= 1000) { "Update message must be 1000 characters or fewer." }
+            validateHttpUrlOrEmpty(cleanUrl, "Update URL")
+
+            db.collection(COLLECTION_APP_UPDATES)
+                .document(releaseId)
+                .update(
+                    mapOf(
+                        "versionCode" to versionCode,
+                        "versionName" to cleanVerName,
+                        "forceUpdate" to forceUpdate,
+                        "title" to cleanTitle,
+                        "message" to cleanMessage,
+                        "downloadUrl" to cleanUrl,
+                        "active" to active,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+
+            if (active) {
+                val baseCfg = readCurrentGlobalConfigOrDefault()
+                saveGlobalConfigModel(
+                    baseCfg.copy(
+                        latestVersionCode = versionCode,
+                        latestVersionName = cleanVerName,
+                        forceUpdate = forceUpdate,
+                        updateTitle = cleanTitle,
+                        updateMessage = cleanMessage,
+                        updateUrl = cleanUrl
+                    )
+                ).getOrThrow()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setUpdateReleaseActive(release: AppUpdateRelease, active: Boolean): Result<Unit> {
+        val docPath = "$COLLECTION_APP_UPDATES/${release.id}"
+        return try {
+            requireAdminUid()
+            require(release.id.isNotBlank()) { "Update ID must not be blank." }
+
+            if (active) {
+                pauseOtherActiveUpdateReleases(exceptId = release.id)
+            }
+
+            db.collection(COLLECTION_APP_UPDATES)
+                .document(release.id)
+                .update(
+                    mapOf(
+                        "active" to active,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+
+            val baseCfg = readCurrentGlobalConfigOrDefault()
+            val nextCfg = if (active) {
+                baseCfg.copy(
+                    latestVersionCode = release.versionCode.coerceIn(1L, 1_000_000L),
+                    latestVersionName = release.versionName.ifBlank { "1.0" },
+                    forceUpdate = release.forceUpdate,
+                    updateTitle = release.title,
+                    updateMessage = release.message,
+                    updateUrl = release.downloadUrl
+                )
+            } else {
+                baseCfg.copy(
+                    latestVersionCode = 1L,
+                    latestVersionName = "1.0",
+                    forceUpdate = false,
+                    updateTitle = "",
+                    updateMessage = "",
+                    updateUrl = ""
+                )
+            }
+            saveGlobalConfigModel(nextCfg).getOrThrow()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteUpdateRelease(release: AppUpdateRelease): Result<Unit> {
+        val docPath = "$COLLECTION_APP_UPDATES/${release.id}"
+        return try {
+            requireAdminUid()
+            require(release.id.isNotBlank()) { "Update ID must not be blank." }
+            db.collection(COLLECTION_APP_UPDATES)
+                .document(release.id)
+                .delete()
+                .await()
+
+            val baseCfg = readCurrentGlobalConfigOrDefault()
+            val matchesGlobal = release.active ||
+                (baseCfg.latestVersionCode == release.versionCode && baseCfg.updateTitle == release.title)
+            if (matchesGlobal) {
+                saveGlobalConfigModel(
+                    baseCfg.copy(
+                        latestVersionCode = 1L,
+                        latestVersionName = "1.0",
+                        forceUpdate = false,
+                        updateTitle = "",
+                        updateMessage = "",
+                        updateUrl = ""
+                    )
+                ).getOrThrow()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
     companion object {
         const val COLLECTION_APP_CONFIG = "app_config"
         const val DOC_GLOBAL_CONFIG = "global"
         const val COLLECTION_BROADCAST_NOTICES = "broadcast_notices"
         const val COLLECTION_SOCIAL_LINKS = "social_links"
+        const val COLLECTION_APP_UPDATES = "app_updates"
 
         val ALLOWED_PLATFORMS = setOf(
             "facebook", "whatsapp", "telegram", "youtube", "instagram", "tiktok", "website", "custom"

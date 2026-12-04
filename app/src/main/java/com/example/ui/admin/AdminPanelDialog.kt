@@ -85,6 +85,7 @@ import com.example.R
 import com.example.remote.ADMIN_EMAIL
 import com.example.remote.AdminPanelViewModel
 import com.example.remote.AdminSignInOutcome
+import com.example.remote.AppUpdateRelease
 import com.example.remote.BroadcastNotice
 import com.example.remote.RemoteAppConfig
 import com.example.remote.RemoteControlRepository
@@ -301,6 +302,7 @@ private fun AdminConsoleBody(
 ) {
     val configState by viewModel.configState.collectAsStateWithLifecycle()
     val noticesState by viewModel.noticesState.collectAsStateWithLifecycle()
+    val updateReleasesState by viewModel.updateReleasesState.collectAsStateWithLifecycle()
     val socialLinksState by viewModel.socialLinksState.collectAsStateWithLifecycle()
     val isSaving by viewModel.isSaving.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
@@ -375,16 +377,43 @@ private fun AdminConsoleBody(
 
             1 -> RemoteConfigTab(
                 configState = configState,
+                updateReleasesState = updateReleasesState,
                 isSaving = isSaving,
-                onSaveConfig = { verCode, verName, force, updTitle, updMsg, updUrl, annOn, annTitle, annBody, annUrl, annLabel, maintOn, maintMsg, portalUrl, balVisible, devVisible, devTitle ->
-                    val useCustom = (configState as? RemoteUiState.Success)?.data?.useCustomSocialLinks ?: false
-                    viewModel.saveConfig(
-                        latestVersionCode = verCode,
-                        latestVersionName = verName,
+                onPublishUpdate = { verCode, verName, force, updTitle, updMsg, updUrl, done ->
+                    viewModel.publishUpdateRelease(
+                        versionCode = verCode,
+                        versionName = verName,
                         forceUpdate = force,
-                        updateTitle = updTitle,
-                        updateMessage = updMsg,
-                        updateUrl = updUrl,
+                        title = updTitle,
+                        message = updMsg,
+                        downloadUrl = updUrl,
+                        onPublished = done
+                    )
+                },
+                onEditUpdate = { releaseId, verCode, verName, force, updTitle, updMsg, updUrl, active, done ->
+                    viewModel.updateUpdateRelease(
+                        releaseId = releaseId,
+                        versionCode = verCode,
+                        versionName = verName,
+                        forceUpdate = force,
+                        title = updTitle,
+                        message = updMsg,
+                        downloadUrl = updUrl,
+                        active = active,
+                        onUpdated = done
+                    )
+                },
+                onToggleUpdateActive = { viewModel.toggleUpdateReleaseActive(it) },
+                onDeleteUpdate = { viewModel.deleteUpdateRelease(it) },
+                onSaveAppSettings = { annOn, annTitle, annBody, annUrl, annLabel, maintOn, maintMsg, portalUrl, balVisible, devVisible, devTitle ->
+                    val current = (configState as? RemoteUiState.Success)?.data
+                    viewModel.saveConfig(
+                        latestVersionCode = current?.latestVersionCode ?: 1L,
+                        latestVersionName = current?.latestVersionName ?: BuildConfig.VERSION_NAME,
+                        forceUpdate = current?.forceUpdate ?: false,
+                        updateTitle = current?.updateTitle.orEmpty(),
+                        updateMessage = current?.updateMessage.orEmpty(),
+                        updateUrl = current?.updateUrl.orEmpty(),
                         announcementEnabled = annOn,
                         announcementTitle = annTitle,
                         announcementBody = annBody,
@@ -396,7 +425,7 @@ private fun AdminConsoleBody(
                         balanceCheckerVisible = balVisible,
                         developerSectionVisible = devVisible,
                         developerSectionTitle = devTitle,
-                        useCustomSocialLinks = useCustom
+                        useCustomSocialLinks = current?.useCustomSocialLinks ?: false
                     )
                 }
             )
@@ -643,14 +672,31 @@ private fun BroadcastNoticesTab(
 @Composable
 private fun RemoteConfigTab(
     configState: RemoteUiState<RemoteAppConfig?>,
+    updateReleasesState: RemoteUiState<List<AppUpdateRelease>>,
     isSaving: Boolean,
-    onSaveConfig: (
-        latestVersionCode: Long,
-        latestVersionName: String,
+    onPublishUpdate: (
+        versionCode: Long,
+        versionName: String,
         forceUpdate: Boolean,
-        updateTitle: String,
-        updateMessage: String,
-        updateUrl: String,
+        title: String,
+        message: String,
+        downloadUrl: String,
+        onPublished: () -> Unit
+    ) -> Unit,
+    onEditUpdate: (
+        releaseId: String,
+        versionCode: Long,
+        versionName: String,
+        forceUpdate: Boolean,
+        title: String,
+        message: String,
+        downloadUrl: String,
+        active: Boolean,
+        onUpdated: () -> Unit
+    ) -> Unit,
+    onToggleUpdateActive: (AppUpdateRelease) -> Unit,
+    onDeleteUpdate: (AppUpdateRelease) -> Unit,
+    onSaveAppSettings: (
         announcementEnabled: Boolean,
         announcementTitle: String,
         announcementBody: String,
@@ -677,18 +723,24 @@ private fun RemoteConfigTab(
         }
         is RemoteUiState.Success -> {
             val existing = configState.data
-            var versionCodeText by remember(existing) {
-                mutableStateOf((existing?.latestVersionCode ?: BuildConfig.VERSION_CODE.toLong()).toString())
+            var versionCodeText by remember {
+                mutableStateOf(
+                    (existing?.latestVersionCode?.takeIf { it > BuildConfig.VERSION_CODE }
+                        ?: (BuildConfig.VERSION_CODE + 1L)).toString()
+                )
             }
-            var versionName by remember(existing) {
-                mutableStateOf(existing?.latestVersionName ?: BuildConfig.VERSION_NAME)
+            var versionName by remember {
+                mutableStateOf(
+                    existing?.latestVersionName?.takeIf {
+                        it.isNotBlank() && existing.latestVersionCode > BuildConfig.VERSION_CODE
+                    } ?: ""
+                )
             }
-            var forceUpdate by remember(existing) { mutableStateOf(existing?.forceUpdate ?: false) }
-            var updateTitle by remember(existing) {
-                mutableStateOf(existing?.updateTitle ?: "Pi Phone Update Available")
-            }
-            var updateMessage by remember(existing) { mutableStateOf(existing?.updateMessage ?: "") }
-            var updateUrl by remember(existing) { mutableStateOf(existing?.updateUrl ?: "") }
+            var forceUpdate by remember { mutableStateOf(false) }
+            var updateTitle by remember { mutableStateOf("") }
+            var updateMessage by remember { mutableStateOf("") }
+            var updateUrl by remember { mutableStateOf(existing?.updateUrl.orEmpty()) }
+
             var announcementEnabled by remember(existing) { mutableStateOf(existing?.announcementEnabled ?: false) }
             var announcementTitle by remember(existing) { mutableStateOf(existing?.announcementTitle ?: "") }
             var announcementBody by remember(existing) { mutableStateOf(existing?.announcementBody ?: "") }
@@ -708,6 +760,8 @@ private fun RemoteConfigTab(
             var developerSectionTitle by remember(existing) {
                 mutableStateOf(existing?.developerSectionTitle ?: "Developer")
             }
+
+            var editingRelease by remember { mutableStateOf<AppUpdateRelease?>(null) }
 
             Column(
                 modifier = Modifier
@@ -732,9 +786,17 @@ private fun RemoteConfigTab(
                     OutlinedTextField(
                         value = versionName,
                         onValueChange = { if (it.length <= 32) versionName = it },
-                        label = { Text("Version Name") },
+                        label = { Text("Version Name (e.g. 1.1)") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
+                    )
+                }
+                val parsedVerCode = versionCodeText.toLongOrNull() ?: 0L
+                if (parsedVerCode in 1..BuildConfig.VERSION_CODE.toLong()) {
+                    Text(
+                        text = "Tip: Use Version Code ${BuildConfig.VERSION_CODE + 1} or higher so v${BuildConfig.VERSION_NAME} phones see the update popup.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AmberWarning
                     )
                 }
                 Row(
@@ -749,6 +811,7 @@ private fun RemoteConfigTab(
                     value = updateTitle,
                     onValueChange = { if (it.length <= 120) updateTitle = it },
                     label = { Text("Center Update Title") },
+                    placeholder = { Text("Pi Phone Update Available") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -767,17 +830,156 @@ private fun RemoteConfigTab(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedButton(
+                Button(
                     onClick = {
-                        versionCodeText = BuildConfig.VERSION_CODE.toString()
-                        versionName = BuildConfig.VERSION_NAME
-                        forceUpdate = false
+                        val verCode = versionCodeText.toLongOrNull()?.coerceIn(1L, 1_000_000L)
+                            ?: (BuildConfig.VERSION_CODE + 1L)
+                        val cleanVerName = versionName.trim().ifBlank {
+                            if (verCode > BuildConfig.VERSION_CODE) "1.${verCode - 1}" else BuildConfig.VERSION_NAME
+                        }
+                        val cleanTitle = updateTitle.trim().ifBlank { "Pi Phone v$cleanVerName Update" }
+                        onPublishUpdate(
+                            verCode,
+                            cleanVerName,
+                            forceUpdate,
+                            cleanTitle,
+                            updateMessage,
+                            updateUrl
+                        ) {
+                            versionCodeText = (verCode + 1L).toString()
+                            versionName = ""
+                            forceUpdate = false
+                            updateTitle = ""
+                            updateMessage = ""
+                        }
                     },
-                    modifier = Modifier.fillMaxWidth()
+                    enabled = !isSaving && versionCodeText.isNotBlank(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_push_update_button")
                 ) {
-                    Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Turn Off Update Popup (Match Current Build)")
+                    Text("Push Update")
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                Text(
+                    text = "Update History (Center Popup + Alert)",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+
+                when (updateReleasesState) {
+                    RemoteUiState.Loading -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                        }
+                    }
+                    is RemoteUiState.Error -> {
+                        Text(
+                            text = updateReleasesState.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = CoralDanger
+                        )
+                    }
+                    is RemoteUiState.Success -> {
+                        val releases = updateReleasesState.data
+                        if (releases.isEmpty()) {
+                            Text(
+                                text = "No app updates pushed yet. Push an update above to manage, pause, edit, or delete it here.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                releases.forEach { item ->
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "v${item.versionName} (code ${item.versionCode}) • ${item.title}",
+                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                if (item.message.isNotBlank()) {
+                                                    Text(
+                                                        text = item.message,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                if (item.downloadUrl.isNotBlank()) {
+                                                    Text(
+                                                        text = item.downloadUrl,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                val statusText = buildString {
+                                                    append(if (item.active) "Live on all phones" else "Paused")
+                                                    if (item.forceUpdate) append(" • Mandatory")
+                                                }
+                                                Text(
+                                                    text = statusText,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (item.active) EmeraldCall else AmberWarning
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { editingRelease = item },
+                                                enabled = !isSaving
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Edit,
+                                                    contentDescription = "Edit Update",
+                                                    tint = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { onToggleUpdateActive(item) },
+                                                enabled = !isSaving
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (item.active) Icons.Filled.PauseCircle else Icons.Filled.PlayCircle,
+                                                    contentDescription = if (item.active) "Pause Update" else "Activate Update",
+                                                    tint = if (item.active) AmberWarning else EmeraldCall
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { onDeleteUpdate(item) },
+                                                enabled = !isSaving
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Delete,
+                                                    contentDescription = "Delete Update",
+                                                    tint = CoralDanger
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
@@ -882,14 +1084,7 @@ private fun RemoteConfigTab(
 
                 Button(
                     onClick = {
-                        val verCode = versionCodeText.toLongOrNull()?.coerceIn(1L, 1_000_000L) ?: 1L
-                        onSaveConfig(
-                            verCode,
-                            versionName.ifBlank { "1.0" },
-                            forceUpdate,
-                            updateTitle,
-                            updateMessage,
-                            updateUrl,
+                        onSaveAppSettings(
                             announcementEnabled,
                             announcementTitle,
                             announcementBody,
@@ -910,9 +1105,97 @@ private fun RemoteConfigTab(
                 ) {
                     Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Save & Push to All Phones")
+                    Text("Save App Settings")
                 }
                 Spacer(modifier = Modifier.height(12.dp))
+            }
+
+            editingRelease?.let { target ->
+                var editCodeText by remember(target) { mutableStateOf(target.versionCode.toString()) }
+                var editVerName by remember(target) { mutableStateOf(target.versionName) }
+                var editForce by remember(target) { mutableStateOf(target.forceUpdate) }
+                var editTitle by remember(target) { mutableStateOf(target.title) }
+                var editMessage by remember(target) { mutableStateOf(target.message) }
+                var editUrl by remember(target) { mutableStateOf(target.downloadUrl) }
+                AlertDialog(
+                    onDismissRequest = { editingRelease = null },
+                    title = { Text("Edit App Update") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = editCodeText,
+                                    onValueChange = { editCodeText = it.filter { ch -> ch.isDigit() } },
+                                    label = { Text("Code") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = editVerName,
+                                    onValueChange = { if (it.length <= 32) editVerName = it },
+                                    label = { Text("Version") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Mandatory Update", style = MaterialTheme.typography.bodyMedium)
+                                Switch(checked = editForce, onCheckedChange = { editForce = it })
+                            }
+                            OutlinedTextField(
+                                value = editTitle,
+                                onValueChange = { if (it.length <= 120) editTitle = it },
+                                label = { Text("Update Title") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = editMessage,
+                                onValueChange = { if (it.length <= 1000) editMessage = it },
+                                label = { Text("What's New") },
+                                minLines = 2,
+                                maxLines = 4,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = editUrl,
+                                onValueChange = { if (it.length <= 500) editUrl = it },
+                                label = { Text("Download URL") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                val verCode = editCodeText.toLongOrNull()?.coerceIn(1L, 1_000_000L)
+                                    ?: target.versionCode
+                                onEditUpdate(
+                                    target.id,
+                                    verCode,
+                                    editVerName.ifBlank { "1.0" },
+                                    editForce,
+                                    editTitle.ifBlank { "Pi Phone v${editVerName.ifBlank { "1.0" }} Update" },
+                                    editMessage,
+                                    editUrl,
+                                    target.active
+                                ) {
+                                    editingRelease = null
+                                }
+                            },
+                            enabled = !isSaving && editCodeText.isNotBlank() && editVerName.isNotBlank()
+                        ) { Text("Save") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { editingRelease = null }) { Text("Cancel") }
+                    }
+                )
             }
         }
     }

@@ -112,6 +112,26 @@ service cloud.firestore {
              data.authorUid.size() <= 128;
     }
 
+    function isValidAppUpdateRelease(data) {
+      return data.versionCode is int &&
+             data.versionCode >= 1 &&
+             data.versionCode <= 1000000 &&
+             data.versionName is string &&
+             data.versionName.size() >= 1 &&
+             data.versionName.size() <= 32 &&
+             data.forceUpdate is bool &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 120 &&
+             data.message is string &&
+             data.message.size() <= 1000 &&
+             isValidHttpUrlOrEmpty(data.downloadUrl) &&
+             data.active is bool &&
+             data.authorUid is string &&
+             data.authorUid.size() >= 1 &&
+             data.authorUid.size() <= 128;
+    }
+
     // Admin allowlist documents: readable only by self, never writable from client SDKs
     match /admins/{uid} {
       allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
@@ -242,6 +262,45 @@ service cloud.firestore {
                        ]);
 
       allow delete: if isAdmin() && isValidId(linkId);
+    }
+
+    // Tracked app update history: active releases readable via active==true filter; all mutations Admin-only
+    match /app_updates/{updateId} {
+      allow get: if isValidId(updateId) && (existing().active == true || isAdmin());
+      allow list: if existing().active == true || isAdmin();
+
+      allow create: if isAdmin() &&
+                       isValidId(updateId) &&
+                       incoming().keys().hasAll([
+                         'versionCode', 'versionName', 'forceUpdate', 'title',
+                         'message', 'downloadUrl', 'active', 'authorUid',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'versionCode', 'versionName', 'forceUpdate', 'title',
+                         'message', 'downloadUrl', 'active', 'authorUid',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().authorUid == request.auth.uid &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       isValidAppUpdateRelease(incoming());
+
+      allow update: if isAdmin() &&
+                       isValidId(updateId) &&
+                       isValidAppUpdateRelease(incoming()) &&
+                       incoming().authorUid == existing().authorUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'versionCode', 'versionName', 'forceUpdate', 'title',
+                         'message', 'downloadUrl', 'active', 'updatedAt'
+                       ]);
+
+      allow delete: if isAdmin() && isValidId(updateId);
     }
   }
 }

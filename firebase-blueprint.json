@@ -118,6 +118,35 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AppUpdateRelease": {
+      "title": "AppUpdateRelease",
+      "description": "Tracked history entry of an Admin-published Pi Phone app update release with edit, pause, and delete support.",
+      "type": "object",
+      "properties": {
+        "versionCode": { "type": "integer" },
+        "versionName": { "type": "string" },
+        "forceUpdate": { "type": "boolean" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "downloadUrl": { "type": "string" },
+        "active": { "type": "boolean" },
+        "authorUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "versionCode",
+        "versionName",
+        "forceUpdate",
+        "title",
+        "message",
+        "downloadUrl",
+        "active",
+        "authorUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -136,6 +165,10 @@
     "/social_links/{linkId}": {
       "schema": { "$ref": "#/entities/SocialLinkItem" },
       "description": "Social media and contact links managed dynamically by Admin."
+    },
+    "/app_updates/{updateId}": {
+      "schema": { "$ref": "#/entities/AppUpdateRelease" },
+      "description": "Versioned app update history records managed by Admin (edit, pause, activate, delete)."
     }
   }
 }

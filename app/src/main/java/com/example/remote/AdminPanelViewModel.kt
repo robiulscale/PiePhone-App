@@ -70,6 +70,24 @@ class AdminPanelViewModel(
             initialValue = RemoteUiState.Loading
         )
 
+    val updateReleasesState: StateFlow<RemoteUiState<List<AppUpdateRelease>>> =
+        repository.observeAllUpdateReleasesForAdmin()
+            .map<List<AppUpdateRelease>, RemoteUiState<List<AppUpdateRelease>>> { RemoteUiState.Success(it) }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val rootError = firestoreError ?: error
+                Log.w(TAG, "Error observing app updates", rootError)
+                emit(RemoteUiState.Error(rootError.message ?: "Failed to load update history"))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = RemoteUiState.Loading
+            )
+
     private val _isSaving = MutableStateFlow(false)
     val isSaving: StateFlow<Boolean> = _isSaving.asStateFlow()
 
@@ -195,6 +213,102 @@ class AdminPanelViewModel(
                 _statusMessage.value = "All remote settings pushed to every phone."
             }.onFailure { err ->
                 _statusMessage.value = err.message ?: "Failed to save remote configuration."
+            }
+        }
+    }
+
+    fun publishUpdateRelease(
+        versionCode: Long,
+        versionName: String,
+        forceUpdate: Boolean,
+        title: String,
+        message: String,
+        downloadUrl: String,
+        onPublished: () -> Unit
+    ) {
+        if (currentUserId.isBlank()) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = repository.publishUpdateRelease(
+                versionCode = versionCode,
+                versionName = versionName,
+                forceUpdate = forceUpdate,
+                title = title,
+                message = message,
+                downloadUrl = downloadUrl
+            )
+            _isSaving.value = false
+            result.onSuccess {
+                _statusMessage.value = "Update v$versionName pushed to all phones."
+                onPublished()
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: "Unable to push app update."
+            }
+        }
+    }
+
+    fun updateUpdateRelease(
+        releaseId: String,
+        versionCode: Long,
+        versionName: String,
+        forceUpdate: Boolean,
+        title: String,
+        message: String,
+        downloadUrl: String,
+        active: Boolean,
+        onUpdated: () -> Unit
+    ) {
+        if (currentUserId.isBlank()) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = repository.updateUpdateRelease(
+                releaseId = releaseId,
+                versionCode = versionCode,
+                versionName = versionName,
+                forceUpdate = forceUpdate,
+                title = title,
+                message = message,
+                downloadUrl = downloadUrl,
+                active = active
+            )
+            _isSaving.value = false
+            result.onSuccess {
+                _statusMessage.value = "Update v$versionName saved."
+                onUpdated()
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: "Unable to edit update."
+            }
+        }
+    }
+
+    fun toggleUpdateReleaseActive(release: AppUpdateRelease) {
+        if (currentUserId.isBlank()) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = repository.setUpdateReleaseActive(release, !release.active)
+            _isSaving.value = false
+            result.onSuccess {
+                _statusMessage.value = if (!release.active) {
+                    "Update v${release.versionName} is now live on all phones."
+                } else {
+                    "Update v${release.versionName} paused."
+                }
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: "Unable to update status."
+            }
+        }
+    }
+
+    fun deleteUpdateRelease(release: AppUpdateRelease) {
+        if (currentUserId.isBlank()) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = repository.deleteUpdateRelease(release)
+            _isSaving.value = false
+            result.onSuccess {
+                _statusMessage.value = "Update v${release.versionName} deleted."
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: "Unable to delete update."
             }
         }
     }
