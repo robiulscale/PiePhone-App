@@ -208,6 +208,7 @@ fun DialerScreen(
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = glassContainerColor(elevated = false),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     border = BorderStroke(1.dp, glassBorderBrush()),
                     modifier = Modifier
                         .weight(1f, fill = false)
@@ -423,6 +424,9 @@ fun DialerScreen(
                 ),
                 singleLine = true,
                 colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                    cursorColor = MaterialTheme.colorScheme.primary,
                     focusedBorderColor = Color.Transparent,
                     unfocusedBorderColor = Color.Transparent,
                     focusedContainerColor = Color.Transparent,
@@ -477,7 +481,7 @@ fun DialerScreen(
                                         Icon(
                                             imageVector = Icons.Filled.Voicemail,
                                             contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(12.dp)
                                         )
                                     } else if (key.sub.isNotEmpty()) {
@@ -488,7 +492,7 @@ fun DialerScreen(
                                                 letterSpacing = 1.2.sp,
                                                 fontWeight = FontWeight.SemiBold
                                             ),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     } else {
                                         Spacer(modifier = Modifier.height(11.dp))

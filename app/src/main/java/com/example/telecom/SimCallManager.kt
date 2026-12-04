@@ -164,8 +164,10 @@ class SimCallManager(private val context: Context) {
                 } ?: 0
                 val outcome = when {
                     prev.connectedTimeMs != null -> CallOutcome.ANSWERED
-                    else -> CallOutcome.MISSED
+                    prev.direction == CallDirection.INCOMING -> CallOutcome.MISSED
+                    else -> CallOutcome.FAILED
                 }
+                SipForegroundService.clearIncomingNotification(context)
                 _completedSimCalls.tryEmit(
                     CompletedCallRecord(
                         accountId = SIM_ACCOUNT_ID,
@@ -180,6 +182,8 @@ class SimCallManager(private val context: Context) {
                         recordingPath = prev.recordingPath ?: currentRecordingPath
                     )
                 )
+            } else {
+                SipForegroundService.clearIncomingNotification(context)
             }
             currentIsRecording = false
             currentRecordingPath = null

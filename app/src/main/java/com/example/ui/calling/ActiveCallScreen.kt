@@ -53,6 +53,7 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -61,6 +62,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -101,6 +103,7 @@ import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.SimOneBlue
 import com.example.ui.theme.SimTwoPurple
 import com.example.ui.theme.glassBorderBrush
+import com.example.ui.theme.glassContainerColor
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -172,6 +175,7 @@ fun ActiveCallScreen(
         modifier = modifier.fillMaxSize(),
         isCallAtmosphere = true
     ) {
+        CompositionLocalProvider(LocalContentColor provides primaryInk) {
         Column(
             modifier = Modifier
                 .widthIn(max = 560.dp)
@@ -567,10 +571,15 @@ fun ActiveCallScreen(
                 }
             }
         }
+        }
     }
 
     if (showDtmfSheet) {
-        ModalBottomSheet(onDismissRequest = { showDtmfSheet = false }) {
+        ModalBottomSheet(
+            onDismissRequest = { showDtmfSheet = false },
+            containerColor = glassContainerColor(elevated = true, alphaBoost = 0.14f),
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ) {
             val rows = listOf(
                 listOf('1', '2', '3'),
                 listOf('4', '5', '6'),
@@ -605,7 +614,11 @@ fun ActiveCallScreen(
     }
 
     if (showAudioSheet) {
-        ModalBottomSheet(onDismissRequest = { showAudioSheet = false }) {
+        ModalBottomSheet(
+            onDismissRequest = { showAudioSheet = false },
+            containerColor = glassContainerColor(elevated = true, alphaBoost = 0.14f),
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -657,6 +670,9 @@ fun ActiveCallScreen(
         var targetInput by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showTransferDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
             title = { Text("SIP Call Transfer (REFER)") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

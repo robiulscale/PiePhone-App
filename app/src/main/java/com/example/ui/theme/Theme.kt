@@ -21,7 +21,7 @@ val LocalIsDarkTheme = staticCompositionLocalOf { false }
 
 private val DarkColors = darkColorScheme(
     primary = CyanPrimary,
-    onPrimary = Color.White,
+    onPrimary = Color(0xFF001C3B),
     primaryContainer = CyanPrimaryContainer,
     onPrimaryContainer = Color(0xFFE0F2FE),
     secondary = EmeraldCall,
@@ -42,8 +42,13 @@ private val DarkColors = darkColorScheme(
     onSurface = TextPrimaryDark,
     surfaceVariant = SlateSurfaceVariant,
     onSurfaceVariant = TextSecondaryDark,
-    surfaceContainerHigh = SlateSurfaceHighest,
-    outline = SlateOutline
+    surfaceContainerLowest = Color(0xFF0A101E),
+    surfaceContainerLow = Color(0xFF101829),
+    surfaceContainer = SlateSurface,
+    surfaceContainerHigh = Color(0xFF1C2740),
+    surfaceContainerHighest = SlateSurfaceHighest,
+    outline = SlateOutline,
+    outlineVariant = Color(0xFF47577A)
 )
 
 private val LightColors = lightColorScheme(
@@ -67,8 +72,13 @@ private val LightColors = lightColorScheme(
     onSurface = TextPrimaryLight,
     surfaceVariant = MistSurfaceVariant,
     onSurfaceVariant = TextSecondaryLight,
-    surfaceContainerHigh = Color(0xFFF8FAFF),
-    outline = LightOutline
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF6F9FF),
+    surfaceContainer = Color(0xFFF0F5FF),
+    surfaceContainerHigh = Color(0xFFE9EFFA),
+    surfaceContainerHighest = Color(0xFFE0E8F5),
+    outline = LightOutline,
+    outlineVariant = Color(0xFFD6E0F0)
 )
 
 private val SoftphoneShapes = Shapes(

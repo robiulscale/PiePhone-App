@@ -77,6 +77,7 @@ fun MakeCallsWithSheet(
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
         containerColor = glassContainerColor(elevated = true, alphaBoost = 0.16f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
         dragHandle = null
     ) {
         Column(

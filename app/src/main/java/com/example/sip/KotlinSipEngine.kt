@@ -587,7 +587,11 @@ class KotlinSipEngine : SipEngine {
             _activeCall.value = _heldCalls.value.firstOrNull()
         }
         refreshHeldCalls()
-        val outcome = if (callCtx.session.connectedTimeMs != null) CallOutcome.ANSWERED else CallOutcome.MISSED
+        val outcome = when {
+            callCtx.session.connectedTimeMs != null -> CallOutcome.ANSWERED
+            callCtx.session.direction == CallDirection.INCOMING -> CallOutcome.MISSED
+            else -> CallOutcome.FAILED
+        }
         emitCompletedCall(callCtx.session, outcome)
     }
 
@@ -1376,10 +1380,10 @@ class KotlinSipEngine : SipEngine {
                 ctx.sendRaw(ok, "200 OK (${req.method})")
                 val callCtx = activeCallContexts.values.firstOrNull { it.sipCallId == sipCallId }
                 if (callCtx != null) {
-                    val outcome = if (callCtx.session.connectedTimeMs != null) {
-                        CallOutcome.ANSWERED
-                    } else {
-                        CallOutcome.MISSED
+                    val outcome = when {
+                        callCtx.session.connectedTimeMs != null -> CallOutcome.ANSWERED
+                        callCtx.session.direction == CallDirection.INCOMING -> CallOutcome.MISSED
+                        else -> CallOutcome.FAILED
                     }
                     terminateCallFromRemote(callCtx, "Remote ended (${req.method})", outcome)
                 }

@@ -33,12 +33,21 @@ import com.example.core.model.RegistrationStatus
 import com.example.core.model.SipAccount
 import com.example.core.model.SipDiagnosticLog
 import com.example.core.model.SoftphoneSettings
+import com.example.push.PushGatewayClient
+import com.example.remote.BroadcastNotice
+import com.example.remote.BroadcastNotificationHelper
+import com.example.remote.RemoteAppConfig
+import com.example.remote.SocialLinkItem
+import com.example.telecom.MissedCallNotificationHelper
 import com.example.telecom.SimCallManager
 import com.example.telecom.SimSlotOption
 import com.example.telecom.SipForegroundService
 import com.example.ui.accounts.AmarIpPortalBalanceSyncer
 import com.example.ui.accounts.DEFAULT_AMARIP_PORTAL_URL
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,7 +56,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -56,6 +67,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 class SoftphoneViewModel(application: Application) : AndroidViewModel(application) {
@@ -173,9 +187,51 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
     private val _uiMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val uiMessages: SharedFlow<String> = _uiMessages.asSharedFlow()
 
+    private val _openRecentsTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val openRecentsTrigger: SharedFlow<Unit> = _openRecentsTrigger.asSharedFlow()
+
+    val unreadMissedCount: StateFlow<Int> = MissedCallNotificationHelper.unreadCount
+
+    val remoteConfig: StateFlow<RemoteAppConfig?> = (
+        app.remoteControlRepository?.observeGlobalConfig()
+            ?.catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                emit(null)
+            }
+            ?: flowOf(null)
+        ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val publishedNotices: StateFlow<List<BroadcastNotice>> = (
+        app.remoteControlRepository?.observePublishedNotices()
+            ?.catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                emit(emptyList())
+            }
+            ?: flowOf(emptyList())
+        ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val socialLinks: StateFlow<List<SocialLinkItem>> = (
+        app.remoteControlRepository?.observeEnabledSocialLinks()
+            ?.catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                emit(emptyList())
+            }
+            ?: flowOf(emptyList())
+        ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     private var mediaPlayer: MediaPlayer? = null
     private var initialRegistrationTriggered = false
     private var portalAutoSyncAttempted = false
+    private var lastPortalSyncAtMs: Long = 0L
     private var networkLostSinceStart = false
     private var activeNetworkId: Network? = null
     private val simCallRecorder = SimCallRecorder()
@@ -263,6 +319,13 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         viewModelScope.launch {
+            while (true) {
+                delay(PORTAL_KEEPALIVE_INTERVAL_MS)
+                keepPortalSessionAliveIfNeeded()
+            }
+        }
+
+        viewModelScope.launch {
             sipEngine.completedCalls.collect { record ->
                 val resolvedName = resolveContactNameForNumber(record.remoteUri, _contacts.value)
                     ?: record.remoteDisplayName
@@ -280,9 +343,19 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
                 repository.recordCallHistory(historyItem)
                 repository.insertSipCallToDeviceCallLog(historyItem)
                 record.recordingPath?.let { path ->
-                    repository.exportRecordingToPublicStorage(File(path))
+                    withContext(NonCancellable) {
+                        repository.exportRecordingToPublicStorage(File(path))
+                    }
                 }
                 audioRouteManager.endCallAudioSession()
+                SipForegroundService.clearIncomingNotification(app)
+                if (record.direction == CallDirection.INCOMING && record.outcome == CallOutcome.MISSED) {
+                    MissedCallNotificationHelper.notifyMissedCall(
+                        context = app,
+                        callerDisplay = resolvedName,
+                        accountLabel = record.accountName
+                    )
+                }
                 refreshRecordings()
                 refreshDeviceCallLog()
                 updateForegroundServiceState(null)
@@ -294,7 +367,9 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
                 val recordedFile = simCallRecorder.stop()
                     ?: record.recordingPath?.let { File(it) }
                 recordedFile?.let { file ->
-                    repository.exportRecordingToPublicStorage(file)
+                    withContext(NonCancellable) {
+                        repository.exportRecordingToPublicStorage(file)
+                    }
                 }
                 val resolvedName = resolveContactNameForNumber(record.remoteUri, _contacts.value)
                     ?: record.remoteDisplayName
@@ -311,6 +386,16 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
                         durationSec = record.durationSec
                     )
                 )
+                if (record.direction == CallDirection.INCOMING &&
+                    record.outcome == CallOutcome.MISSED &&
+                    _isDefaultDialer.value
+                ) {
+                    MissedCallNotificationHelper.notifyMissedCall(
+                        context = app,
+                        callerDisplay = resolvedName,
+                        accountLabel = record.accountName
+                    )
+                }
                 refreshRecordings()
                 refreshDeviceCallLog()
             }
@@ -682,17 +767,21 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
                 val file = simCallRecorder.stop()
                 simCallManager.setSimRecordingState(false, file?.absolutePath)
                 viewModelScope.launch {
-                    file?.let { repository.exportRecordingToPublicStorage(it) }
+                    withContext(NonCancellable) {
+                        file?.let { repository.exportRecordingToPublicStorage(it) }
+                    }
                     refreshRecordings()
-                    _uiMessages.tryEmit("Saved to Recordings/PI Phone")
+                    _uiMessages.tryEmit("Saved to ${repository.recordingsPublicFolderLabel()}")
                 }
             } else {
                 val path = call.recordingPath
                 sipEngine.stopRecording(call.callId)
                 viewModelScope.launch {
-                    path?.let { repository.exportRecordingToPublicStorage(File(it)) }
+                    withContext(NonCancellable) {
+                        path?.let { repository.exportRecordingToPublicStorage(File(it)) }
+                    }
                     refreshRecordings()
-                    _uiMessages.tryEmit("Saved to Recordings/PI Phone")
+                    _uiMessages.tryEmit("Saved to ${repository.recordingsPublicFolderLabel()}")
                 }
             }
         } else {
@@ -712,10 +801,12 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
             return false
         }
         val sanitizedTarget = call.remoteDisplayName.replace(Regex("[^A-Za-z0-9_-]"), "_").take(24)
+            .trim('_')
             .ifBlank { "call" }
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val file = File(
             repository.recordingsDir(),
-            "rec_${System.currentTimeMillis()}_${sanitizedTarget}.wav"
+            "Call_${sanitizedTarget}_$stamp.wav"
         )
         return if (call.isSimCall) {
             simCallRecorder.start(file).onSuccess {
@@ -846,7 +937,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
                 if (settings.value.foregroundServiceEnabled) {
                     SipForegroundService.startOrUpdate(
                         app,
-                        "PI Phone Active",
+                        "Pi Phone Active",
                         "SIP registration active for ${updatedAccount.accountName}"
                     )
                 }
@@ -894,11 +985,16 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         viewModelScope.launch {
-            val portalUrl = account.balanceApiUrl.trim().ifBlank { DEFAULT_AMARIP_PORTAL_URL }
+            val remoteOverride = remoteConfig.value?.portalUrl?.trim().orEmpty()
+                .takeIf { it.startsWith("https://") || it.startsWith("http://") }
+            val portalUrl = remoteOverride
+                ?: account.balanceApiUrl.trim().ifBlank { com.example.ui.accounts.DEFAULT_AMARIP_PORTAL_URL }
+            lastPortalSyncAtMs = System.currentTimeMillis()
             val fetched = AmarIpPortalBalanceSyncer.syncBalanceInBackground(
                 context = app,
                 portalUrl = portalUrl,
-                defaultCurrency = account.balanceCurrency
+                defaultCurrency = account.balanceCurrency,
+                secretStore = repository.secretStore
             )
             if (!fetched.isNullOrBlank()) {
                 updateAccountBalanceFromPortal(account.id, fetched, silent = silent)
@@ -906,6 +1002,49 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
                 _uiMessages.tryEmit("Open Portal and log in once to enable auto-sync.")
             }
         }
+    }
+
+    fun keepPortalSessionAliveIfNeeded() {
+        if (!_isNetworkOnline.value) return
+        val now = System.currentTimeMillis()
+        if (now - lastPortalSyncAtMs < PORTAL_KEEPALIVE_INTERVAL_MS) return
+
+        val primary = accounts.value.firstOrNull { it.isDefaultOutgoing } ?: accounts.value.firstOrNull()
+        if (primary != null && !isDirectBalanceApiUrl(primary.balanceApiUrl)) {
+            syncPortalAccountBalance(primary, silent = true)
+            return
+        }
+
+        if (repository.secretStore.hasPortalCredentials(DEFAULT_AMARIP_PORTAL_URL)) {
+            lastPortalSyncAtMs = now
+            viewModelScope.launch {
+                val fetched = AmarIpPortalBalanceSyncer.syncBalanceInBackground(
+                    context = app,
+                    portalUrl = DEFAULT_AMARIP_PORTAL_URL,
+                    defaultCurrency = "BDT",
+                    secretStore = repository.secretStore
+                )
+                if (!fetched.isNullOrBlank() && primary != null) {
+                    updateAccountBalanceFromPortal(primary.id, fetched, silent = true)
+                }
+            }
+        }
+    }
+
+    fun hasSavedPortalCredentials(url: String): Boolean =
+        repository.secretStore.hasPortalCredentials(url)
+
+    fun getSavedPortalCredentials(url: String): Pair<String, String>? =
+        repository.secretStore.getPortalCredentials(url)?.let { it.username to it.password }
+
+    fun savePortalCredentials(url: String, username: String, password: String) {
+        repository.secretStore.savePortalCredentials(url, username, password)
+        lastPortalSyncAtMs = System.currentTimeMillis()
+    }
+
+    fun clearPortalCredentials(url: String) {
+        repository.secretStore.clearPortalCredentials(url)
+        _uiMessages.tryEmit("Saved portal login cleared.")
     }
 
     fun fetchAccountBalance(account: SipAccount, silent: Boolean = false) {
@@ -1161,7 +1300,11 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun refreshRecordings() {
         viewModelScope.launch {
-            _recordings.value = repository.listRecordings()
+            val activePaths = buildSet {
+                activeCall.value?.recordingPath?.takeIf { it.isNotBlank() }?.let { add(it) }
+                simCallRecorder.currentFile?.absolutePath?.takeIf { it.isNotBlank() }?.let { add(it) }
+            }
+            _recordings.value = repository.listRecordings(activePaths)
         }
     }
 
@@ -1243,7 +1386,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
     fun clearAllEncryptedCredentials() {
         viewModelScope.launch {
             repository.secretStore.clearAllSecrets()
-            _uiMessages.tryEmit("All Keystore-encrypted SIP passwords cleared.")
+            _uiMessages.tryEmit("All saved SIP & portal passwords cleared.")
         }
     }
 
@@ -1261,6 +1404,36 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
         analytics.logScreenView(screenName)
     }
 
+    fun requestOpenRecents() {
+        _openRecentsTrigger.tryEmit(Unit)
+    }
+
+    fun onAppCheckedFromLauncher(viewingRecents: Boolean) {
+        BroadcastNotificationHelper.clearPresentedNotifications(app)
+        if (activeCall.value?.state != CallState.RINGING_INCOMING) {
+            SipForegroundService.clearIncomingNotification(app)
+        }
+        MissedCallNotificationHelper.clearLauncherBadgeNotifications(
+            context = app,
+            resetInAppCounter = viewingRecents
+        )
+        if (viewingRecents) {
+            viewModelScope.launch {
+                repository.markDeviceMissedCallsAsRead()
+            }
+        }
+    }
+
+    fun onRecentsViewed() {
+        MissedCallNotificationHelper.clearLauncherBadgeNotifications(
+            context = app,
+            resetInAppCounter = true
+        )
+        viewModelScope.launch {
+            repository.markDeviceMissedCallsAsRead()
+        }
+    }
+
     private fun updateForegroundServiceState(call: ActiveCallSession?) {
         if (!settings.value.foregroundServiceEnabled) {
             SipForegroundService.stop(app)
@@ -1275,7 +1448,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
         } else if (accountStates.value.values.any { it.status == RegistrationStatus.REGISTERED }) {
             SipForegroundService.startOrUpdate(
                 app,
-                "PI Phone Ready",
+                "Pi Phone Ready",
                 "SIP account registered for incoming calls"
             )
         } else {
@@ -1351,5 +1524,9 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
         unregisterCallLogObserver()
         stopRecordingPlayback()
         super.onCleared()
+    }
+
+    private companion object {
+        const val PORTAL_KEEPALIVE_INTERVAL_MS = 2 * 60 * 60 * 1000L // 2 hours
     }
 }

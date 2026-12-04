@@ -12,6 +12,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.example.core.model.CallState
+import com.example.telecom.MissedCallNotificationHelper
 import com.example.ui.MySoftphoneRoot
 import com.example.ui.SoftphoneViewModel
 import kotlinx.coroutines.launch
@@ -71,6 +72,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleDialIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(MissedCallNotificationHelper.EXTRA_OPEN_RECENTS, false) == true) {
+            intent.removeExtra(MissedCallNotificationHelper.EXTRA_OPEN_RECENTS)
+            viewModel.requestOpenRecents()
+            viewModel.onRecentsViewed()
+        }
         val data = intent?.data ?: return
         if (data.scheme.equals("tel", ignoreCase = true)) {
             val number = data.schemeSpecificPart.orEmpty().trim()

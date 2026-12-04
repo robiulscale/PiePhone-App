@@ -16,13 +16,14 @@ import java.io.File
 import java.io.FileInputStream
 
 /**
- * Manages call recording persistence so completed recordings are saved into the
- * device's public Recordings/MySoftphone folder (via zero-permission scoped MediaStore
+ * Manages call recording persistence so completed recordings are automatically saved
+ * into the device's public Audio Recordings folder (via zero-permission scoped MediaStore
  * on Android 10+) and remain playable from Settings -> Recordings Library.
  */
 object CallRecordingStorage {
 
-    private const val PUBLIC_SUBFOLDER = "PI Phone"
+    private const val PUBLIC_SUBFOLDER = "Pi Phone"
+    private const val AUDIO_RECORDINGS_SUBFOLDER = "Audio Recordings"
     private const val LEGACY_PUBLIC_SUBFOLDER = "MySoftphone"
 
     fun tempRecordingsDir(context: Context): File {
@@ -31,18 +32,44 @@ object CallRecordingStorage {
         }
     }
 
+    /**
+     * Primary user-visible relative path for the current Android API level.
+     * - Android 12+ (API 31+): Recordings/Pi Phone
+     * - Android 10-11 (API 29-30): Music/Audio Recordings/Pi Phone (MediaStore Audio allows Music, not Recordings)
+     */
     fun publicRelativePath(): String {
-        val root = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            Environment.DIRECTORY_RECORDINGS
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            "${Environment.DIRECTORY_RECORDINGS}/$PUBLIC_SUBFOLDER"
         } else {
-            "Recordings"
+            "${Environment.DIRECTORY_MUSIC}/$AUDIO_RECORDINGS_SUBFOLDER/$PUBLIC_SUBFOLDER"
         }
-        return "$root/$PUBLIC_SUBFOLDER"
+    }
+
+    fun publicFolderDisplayLabel(): String {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            "Recordings/$PUBLIC_SUBFOLDER"
+        } else {
+            "Music/$AUDIO_RECORDINGS_SUBFOLDER/$PUBLIC_SUBFOLDER"
+        }
+    }
+
+    private fun mediaStoreCandidatePaths(): List<String> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            listOf(
+                "${Environment.DIRECTORY_RECORDINGS}/$PUBLIC_SUBFOLDER",
+                "${Environment.DIRECTORY_MUSIC}/$AUDIO_RECORDINGS_SUBFOLDER/$PUBLIC_SUBFOLDER"
+            )
+        } else {
+            listOf(
+                "${Environment.DIRECTORY_MUSIC}/$AUDIO_RECORDINGS_SUBFOLDER/$PUBLIC_SUBFOLDER",
+                "${Environment.DIRECTORY_MUSIC}/$PUBLIC_SUBFOLDER"
+            )
+        }
     }
 
     /**
-     * Copies a finalized local audio recording into the device's public Recordings/MySoftphone
-     * folder so users can find it in their File Manager / Samsung My Files -> Recordings.
+     * Copies a finalized local audio recording into the device's public Audio Recordings
+     * folder so users can find it in Phone Storage / My Files -> Audio / Recordings.
      * Returns the resulting MediaStore content URI string (or local fallback path).
      */
     suspend fun exportToPublicRecordings(
@@ -54,27 +81,54 @@ object CallRecordingStorage {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = context.contentResolver
-            val values = ContentValues().apply {
-                put(MediaStore.Audio.Media.DISPLAY_NAME, sourceFile.name)
-                put(MediaStore.Audio.Media.MIME_TYPE, mimeType)
-                put(MediaStore.Audio.Media.RELATIVE_PATH, publicRelativePath())
-                put(MediaStore.Audio.Media.IS_PENDING, 1)
-                put(MediaStore.Audio.Media.DATE_ADDED, System.currentTimeMillis() / 1000L)
+
+            // Avoid creating duplicate MediaStore entries if already exported earlier
+            val existingUri = runCatching {
+                findExistingMediaStoreUri(resolver, sourceFile.name, sourceFile.length())
+            }.getOrNull()
+            if (existingUri != null) {
+                runCatching { sourceFile.delete() }
+                return@withContext existingUri.toString()
             }
+
             val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            val uri = runCatching { resolver.insert(collection, values) }.getOrNull()
-            if (uri != null) {
+            val nowSec = System.currentTimeMillis() / 1000L
+            val cleanTitle = sourceFile.nameWithoutExtension
+                .replace('_', ' ')
+                .trim()
+                .ifBlank { sourceFile.nameWithoutExtension }
+
+            for (relativePath in mediaStoreCandidatePaths()) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Audio.Media.DISPLAY_NAME, sourceFile.name)
+                    put(MediaStore.Audio.Media.TITLE, cleanTitle)
+                    put(MediaStore.Audio.Media.ARTIST, PUBLIC_SUBFOLDER)
+                    put(MediaStore.Audio.Media.ALBUM, "Call Recordings")
+                    put(MediaStore.Audio.Media.MIME_TYPE, mimeType)
+                    put(MediaStore.Audio.Media.RELATIVE_PATH, relativePath)
+                    put(MediaStore.Audio.Media.DATE_ADDED, nowSec)
+                    put(MediaStore.Audio.Media.DATE_MODIFIED, nowSec)
+                    put(MediaStore.Audio.Media.IS_MUSIC, 0)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        put(MediaStore.Audio.Media.IS_RECORDING, 1)
+                    }
+                    put(MediaStore.Audio.Media.IS_PENDING, 1)
+                }
+
+                val uri = runCatching { resolver.insert(collection, values) }.getOrNull() ?: continue
+                var copiedBytes = 0L
                 val copied = runCatching {
                     resolver.openOutputStream(uri)?.use { out ->
                         FileInputStream(sourceFile).use { input ->
-                            input.copyTo(out)
+                            copiedBytes = input.copyTo(out)
                         }
                     } ?: error("Null output stream")
-                }.isSuccess
+                }.isSuccess && copiedBytes > 44L
 
                 if (copied) {
                     val publishValues = ContentValues().apply {
                         put(MediaStore.Audio.Media.IS_PENDING, 0)
+                        put(MediaStore.Audio.Media.DATE_MODIFIED, System.currentTimeMillis() / 1000L)
                     }
                     runCatching { resolver.update(uri, publishValues, null, null) }
                     // Remove private staging copy once safely stored in public MediaStore
@@ -86,9 +140,17 @@ object CallRecordingStorage {
             }
         }
 
-        // Legacy API < 29 fallback (or if MediaStore insert unavailable e.g. Robolectric)
-        val fallbackDir = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)
-            ?.let { File(it, PUBLIC_SUBFOLDER) }
+        // Legacy API < 29 fallback (or if MediaStore insert is unavailable e.g. Robolectric)
+        @Suppress("DEPRECATION")
+        val legacyPublicDir = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
+                ?.let { File(it, "$AUDIO_RECORDINGS_SUBFOLDER/$PUBLIC_SUBFOLDER") }
+                ?.takeIf { dir -> runCatching { dir.mkdirs() || dir.exists() }.getOrDefault(false) && dir.canWrite() }
+        } else {
+            null
+        }
+        val fallbackDir = legacyPublicDir
+            ?: context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)?.let { File(it, PUBLIC_SUBFOLDER) }
             ?: tempRecordingsDir(context)
         if (!fallbackDir.exists()) fallbackDir.mkdirs()
         val destFile = if (sourceFile.parentFile?.canonicalPath == fallbackDir.canonicalPath) {
@@ -112,7 +174,57 @@ object CallRecordingStorage {
         destFile.absolutePath
     }
 
-    suspend fun listRecordings(context: Context): List<RecordingItem> = withContext(Dispatchers.IO) {
+    /**
+     * Moves any completed recordings sitting in app-private staging folders into the
+     * phone's public Audio Recordings folder automatically.
+     */
+    suspend fun migrateLocalRecordingsToPublicStorage(
+        context: Context,
+        activeRecordingPaths: Set<String> = emptySet()
+    ) = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return@withContext
+
+        val activeCanonicalPaths = activeRecordingPaths
+            .mapNotNull { path -> runCatching { File(path).canonicalPath }.getOrNull() }
+            .toSet()
+
+        val stagingDirs = listOfNotNull(
+            tempRecordingsDir(context),
+            context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)?.let { File(it, PUBLIC_SUBFOLDER) },
+            context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)?.let { File(it, LEGACY_PUBLIC_SUBFOLDER) }
+        )
+
+        for (dir in stagingDirs) {
+            dir.listFiles()
+                ?.filter { f ->
+                    f.isFile &&
+                        (f.extension.equals("wav", ignoreCase = true) ||
+                            f.extension.equals("m4a", ignoreCase = true)) &&
+                        f.length() > 44L
+                }
+                ?.forEach { file ->
+                    val canonical = runCatching { file.canonicalPath }.getOrNull()
+                    if (canonical != null && canonical !in activeCanonicalPaths) {
+                        val mime = if (file.extension.equals("m4a", ignoreCase = true)) {
+                            "audio/mp4"
+                        } else {
+                            "audio/wav"
+                        }
+                        exportToPublicRecordings(context, file, mime)
+                    }
+                }
+        }
+    }
+
+    suspend fun listRecordings(
+        context: Context,
+        activeRecordingPaths: Set<String> = emptySet()
+    ): List<RecordingItem> = withContext(Dispatchers.IO) {
+        // Automatically migrate any unexported staging files to public Phone Storage
+        runCatching {
+            migrateLocalRecordingsToPublicStorage(context, activeRecordingPaths)
+        }
+
         val items = linkedMapOf<String, RecordingItem>()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -125,7 +237,8 @@ object CallRecordingStorage {
 
         val scanDirs = listOfNotNull(
             tempRecordingsDir(context),
-            context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)?.let { File(it, PUBLIC_SUBFOLDER) }
+            context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)?.let { File(it, PUBLIC_SUBFOLDER) },
+            context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)?.let { File(it, LEGACY_PUBLIC_SUBFOLDER) }
         )
         for (dir in scanDirs) {
             dir.listFiles()
@@ -148,6 +261,35 @@ object CallRecordingStorage {
         }
 
         items.values.sortedByDescending { it.createdAtMs }
+    }
+
+    private fun findExistingMediaStoreUri(
+        resolver: ContentResolver,
+        displayName: String,
+        expectedSize: Long
+    ): Uri? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val projection = arrayOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.SIZE,
+            MediaStore.Audio.Media.RELATIVE_PATH
+        )
+        val selection = "${MediaStore.Audio.Media.DISPLAY_NAME} = ? AND (" +
+            "${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ? OR ${MediaStore.Audio.Media.RELATIVE_PATH} LIKE ?)"
+        val args = arrayOf(displayName, "%$PUBLIC_SUBFOLDER%", "%$LEGACY_PUBLIC_SUBFOLDER%")
+
+        resolver.query(collection, projection, selection, args, null)?.use { cursor ->
+            val idIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+            val sizeIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
+            while (cursor.moveToNext()) {
+                val size = cursor.getLong(sizeIdx)
+                if (size >= expectedSize.coerceAtLeast(45L)) {
+                    return ContentUris.withAppendedId(collection, cursor.getLong(idIdx))
+                }
+            }
+        }
+        return null
     }
 
     private fun queryMediaStoreRecordings(resolver: ContentResolver): List<RecordingItem> {
@@ -200,7 +342,8 @@ object CallRecordingStorage {
         val target = File(filePathOrUri)
         val allowedRoots = listOfNotNull(
             tempRecordingsDir(context).canonicalPath,
-            context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)?.let { File(it, PUBLIC_SUBFOLDER).canonicalPath }
+            context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)?.let { File(it, PUBLIC_SUBFOLDER).canonicalPath },
+            context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)?.let { File(it, LEGACY_PUBLIC_SUBFOLDER).canonicalPath }
         )
         val canonical = runCatching { target.canonicalPath }.getOrNull() ?: return@withContext
         if (allowedRoots.any { canonical.startsWith(it + File.separator) } && target.exists()) {

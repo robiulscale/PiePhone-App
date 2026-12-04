@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.role.RoleManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.telecom.TelecomManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -12,26 +13,49 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Dialpad
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.Dialpad
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -39,12 +63,21 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -55,10 +88,12 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.BuildConfig
 import com.example.core.model.CallState
 import com.example.core.model.DeviceContact
 import com.example.telecom.SimCallManager
 import com.example.ui.accounts.AccountsScreen
+import com.example.ui.accounts.DEFAULT_AMARIP_PORTAL_URL
 import com.example.ui.calling.ActiveCallScreen
 import com.example.ui.components.MakeCallsWithSheet
 import com.example.ui.contacts.ContactDetailScreen
@@ -70,6 +105,7 @@ import com.example.ui.theme.GlassNavDestination
 import com.example.ui.theme.LiquidGlassBackdrop
 import com.example.ui.theme.LiquidGlassFloatingNavBar
 import com.example.ui.theme.MySoftphoneTheme
+import com.example.ui.theme.glassBorderBrush
 import com.example.ui.theme.glassContainerColor
 import kotlinx.coroutines.launch
 
@@ -103,6 +139,15 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
     val availableAudioRoutes by viewModel.availableAudioRoutes.collectAsStateWithLifecycle()
     val isNetworkOnline by viewModel.isNetworkOnline.collectAsStateWithLifecycle()
     val isDefaultDialer by viewModel.isDefaultDialer.collectAsStateWithLifecycle()
+    val remoteConfig by viewModel.remoteConfig.collectAsStateWithLifecycle()
+    val publishedNotices by viewModel.publishedNotices.collectAsStateWithLifecycle()
+    val socialLinks by viewModel.socialLinks.collectAsStateWithLifecycle()
+    val unreadMissedCount by viewModel.unreadMissedCount.collectAsStateWithLifecycle()
+
+    var dismissedNoticeId by remember { mutableStateOf<String?>(null) }
+    var dismissedAnnouncementSig by remember { mutableStateOf<String?>(null) }
+    var dismissedUpdateVersion by remember { mutableStateOf<Long?>(null) }
+    var dismissedMaintenance by remember { mutableStateOf(false) }
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -215,7 +260,7 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
         viewModel.onCallLogPermissionUpdated(readLogGranted, writeLogGranted)
         coroutineScope.launch {
             if (SimCallManager.isDefaultDialer(context)) {
-                snackbarHostState.showSnackbar("PI Phone is now your primary Phone dialer.")
+                snackbarHostState.showSnackbar("Pi Phone is now your primary Phone dialer.")
                 if (!readLogGranted || !writeLogGranted) {
                     callLogPermissionLauncher.launch(
                         arrayOf(
@@ -274,6 +319,8 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                     Manifest.permission.WRITE_CALL_LOG
                 ) == PackageManager.PERMISSION_GRANTED
                 viewModel.onCallLogPermissionUpdated(readLogGranted, writeLogGranted)
+                viewModel.keepPortalSessionAliveIfNeeded()
+                viewModel.refreshRecordings()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -370,6 +417,22 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
 
         LaunchedEffect(currentRoute) {
             viewModel.trackScreen(currentRoute)
+            if (currentRoute == ROUTE_HISTORY) {
+                viewModel.onRecentsViewed()
+            }
+        }
+
+        val latestRoute by rememberUpdatedState(currentRoute)
+        DisposableEffect(lifecycleOwner) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    viewModel.onAppCheckedFromLauncher(viewingRecents = latestRoute == ROUTE_HISTORY)
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+            }
         }
 
         fun navigateTo(route: String) {
@@ -379,6 +442,23 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                 }
                 launchSingleTop = true
                 restoreState = true
+            }
+        }
+
+        LaunchedEffect(Unit) {
+            viewModel.openRecentsTrigger.collect {
+                navigateTo(ROUTE_HISTORY)
+                viewModel.onRecentsViewed()
+            }
+        }
+
+        val navDestinations = remember(unreadMissedCount) {
+            NAV_DESTINATIONS.map { dest ->
+                if (dest.route == ROUTE_HISTORY) {
+                    dest.copy(badgeCount = unreadMissedCount)
+                } else {
+                    dest
+                }
             }
         }
 
@@ -406,12 +486,13 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
 
                 Scaffold(
                     containerColor = Color.Transparent,
+                    contentColor = MaterialTheme.colorScheme.onBackground,
                     contentWindowInsets = WindowInsets.safeDrawing,
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     bottomBar = {
                         if (!useRail && showMainTabs) {
                             LiquidGlassFloatingNavBar(
-                                destinations = NAV_DESTINATIONS,
+                                destinations = navDestinations,
                                 currentRoute = currentRoute,
                                 onSelectTab = ::navigateTo
                             )
@@ -427,7 +508,7 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                             NavigationRail(
                                 containerColor = glassContainerColor(elevated = false)
                             ) {
-                                NAV_DESTINATIONS.forEach { dest ->
+                                navDestinations.forEach { dest ->
                                     val selected = currentRoute == dest.route
                                     NavigationRailItem(
                                         selected = selected,
@@ -452,7 +533,9 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                             exitTransition = { fadeOut(tween(130)) },
                             popEnterTransition = { fadeIn(tween(180)) },
                             popExitTransition = { fadeOut(tween(130)) },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
                         ) {
                             composable(ROUTE_DIALER) {
                                 val dialInput by viewModel.dialInput.collectAsStateWithLifecycle()
@@ -539,6 +622,8 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                                     playingRecordingPath = playingRecordingPath,
                                     diagnosticLogs = diagnosticLogs,
                                     isKeystoreReady = viewModel.isKeystoreReady(),
+                                    remoteConfig = remoteConfig,
+                                    socialLinks = socialLinks,
                                     onNavigateBack = { navController.popBackStack() },
                                     onOpenAccounts = { navController.navigate(ROUTE_ACCOUNTS) },
                                     onUpdateSettings = viewModel::updateSettings,
@@ -557,8 +642,15 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                                     accounts = accounts,
                                     accountStates = accountStates,
                                     defaultStunServer = settings.defaultStunServer,
+                                    remotePortalUrl = remoteConfig?.portalUrl?.takeIf { it.startsWith("http") }
+                                        ?: DEFAULT_AMARIP_PORTAL_URL,
+                                    balanceCheckerVisible = remoteConfig?.balanceCheckerVisible != false,
                                     diagnosticLogs = diagnosticLogs,
                                     loadExistingPassword = viewModel::getSavedPassword,
+                                    hasSavedPortalCredentials = viewModel::hasSavedPortalCredentials,
+                                    loadPortalCredentials = viewModel::getSavedPortalCredentials,
+                                    onSavePortalCredentials = viewModel::savePortalCredentials,
+                                    onClearPortalCredentials = viewModel::clearPortalCredentials,
                                     onNavigateBack = { navController.popBackStack() },
                                     onSaveAccount = viewModel::saveAccount,
                                     onToggleEnabled = viewModel::toggleAccountEnabled,
@@ -684,6 +776,241 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                         onBlindTransfer = viewModel::performBlindTransfer,
                         onAttendedTransfer = viewModel::performAttendedTransfer
                     )
+                }
+            }
+
+            val hasOngoingCall = activeCall != null && activeCall?.state != CallState.ENDED
+            if (!hasOngoingCall) {
+                fun openUrlExternally(url: String) {
+                    if (!url.startsWith("http://", ignoreCase = true) &&
+                        !url.startsWith("https://", ignoreCase = true)
+                    ) {
+                        return
+                    }
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                        )
+                    }
+                }
+
+                val cfg = remoteConfig
+                val latestNotice = publishedNotices.firstOrNull { it.published }
+                val announcementSig = if (cfg != null && cfg.announcementEnabled) {
+                    "${cfg.announcementTitle}|${cfg.announcementBody}|${cfg.announcementUrl}"
+                } else {
+                    null
+                }
+
+                when {
+                    cfg != null && cfg.maintenanceEnabled && !dismissedMaintenance -> {
+                        CenterRemoteModalBanner(
+                            icon = Icons.Filled.Build,
+                            badgeText = "Maintenance",
+                            title = "Service Maintenance",
+                            body = cfg.maintenanceMessage.ifBlank {
+                                "Pi Phone services are undergoing scheduled maintenance."
+                            },
+                            primaryLabel = "Continue",
+                            onPrimary = { dismissedMaintenance = true },
+                            skipLabel = null,
+                            onSkip = null
+                        )
+                    }
+
+                    cfg != null &&
+                        cfg.latestVersionCode > BuildConfig.VERSION_CODE &&
+                        (cfg.forceUpdate || dismissedUpdateVersion != cfg.latestVersionCode) -> {
+                        val hasLink = cfg.updateUrl.startsWith("http")
+                        CenterRemoteModalBanner(
+                            icon = Icons.Filled.SystemUpdate,
+                            badgeText = "v${cfg.latestVersionName}",
+                            title = cfg.updateTitle.ifBlank {
+                                "Pi Phone v${cfg.latestVersionName} Update Available"
+                            },
+                            body = cfg.updateMessage.ifBlank {
+                                "A new version of Pi Phone is ready to download and install."
+                            },
+                            primaryLabel = if (hasLink) "Update Now" else null,
+                            onPrimary = {
+                                if (hasLink) {
+                                    openUrlExternally(cfg.updateUrl)
+                                }
+                            },
+                            skipLabel = if (cfg.forceUpdate) null else "Skip",
+                            onSkip = if (cfg.forceUpdate) null else {
+                                { dismissedUpdateVersion = cfg.latestVersionCode }
+                            }
+                        )
+                    }
+
+                    latestNotice != null && dismissedNoticeId != latestNotice.id -> {
+                        val hasLink = latestNotice.actionUrl.startsWith("http")
+                        CenterRemoteModalBanner(
+                            icon = Icons.Filled.NotificationsActive,
+                            badgeText = if (latestNotice.priority == "urgent") "Important" else "Notice",
+                            title = latestNotice.title,
+                            body = latestNotice.body,
+                            primaryLabel = if (hasLink) "Update / Open" else null,
+                            onPrimary = {
+                                if (hasLink) {
+                                    openUrlExternally(latestNotice.actionUrl)
+                                }
+                                dismissedNoticeId = latestNotice.id
+                            },
+                            skipLabel = if (hasLink) "Skip" else "Close",
+                            onSkip = { dismissedNoticeId = latestNotice.id }
+                        )
+                    }
+
+                    cfg != null &&
+                        cfg.announcementEnabled &&
+                        announcementSig != null &&
+                        dismissedAnnouncementSig != announcementSig &&
+                        (cfg.announcementTitle.isNotBlank() || cfg.announcementBody.isNotBlank()) -> {
+                        val hasLink = cfg.announcementUrl.startsWith("http")
+                        CenterRemoteModalBanner(
+                            icon = Icons.Filled.NotificationsActive,
+                            badgeText = "Announcement",
+                            title = cfg.announcementTitle.ifBlank { "Pi Phone Notice" },
+                            body = cfg.announcementBody,
+                            primaryLabel = if (hasLink) cfg.announcementActionLabel.ifBlank { "Open" } else null,
+                            onPrimary = {
+                                if (hasLink) {
+                                    openUrlExternally(cfg.announcementUrl)
+                                }
+                                dismissedAnnouncementSig = announcementSig
+                            },
+                            skipLabel = if (hasLink) "Skip" else "Close",
+                            onSkip = { dismissedAnnouncementSig = announcementSig }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CenterRemoteModalBanner(
+    icon: ImageVector,
+    badgeText: String,
+    title: String,
+    body: String,
+    primaryLabel: String?,
+    onPrimary: () -> Unit,
+    skipLabel: String?,
+    onSkip: (() -> Unit)?
+) {
+    Dialog(
+        onDismissRequest = { onSkip?.invoke() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = onSkip != null,
+            dismissOnClickOutside = false
+        )
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.90f)
+                .widthIn(max = 420.dp)
+                .testTag("center_remote_banner_dialog"),
+            shape = RoundedCornerShape(28.dp),
+            color = glassContainerColor(elevated = true, alphaBoost = 0.22f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(1.dp, glassBorderBrush()),
+            shadowElevation = 12.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp, vertical = 22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(58.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+
+                if (badgeText.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    ) {
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    textAlign = TextAlign.Center
+                )
+                if (body.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = body,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(20.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (onSkip != null && !skipLabel.isNullOrBlank()) {
+                        OutlinedButton(
+                            onClick = onSkip,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("center_banner_skip_button")
+                        ) {
+                            Text(skipLabel, maxLines = 1)
+                        }
+                    }
+                    if (!primaryLabel.isNullOrBlank()) {
+                        Button(
+                            onClick = onPrimary,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("center_banner_primary_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(primaryLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                 }
             }
         }

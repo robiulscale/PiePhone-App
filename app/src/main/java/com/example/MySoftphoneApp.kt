@@ -8,11 +8,24 @@ import com.example.data.database.SettingsDataStore
 import com.example.data.database.SoftphoneDatabase
 import com.example.data.repositories.SoftphoneRepository
 import com.example.push.PushGatewayClient
+import com.example.remote.BroadcastNotificationHelper
+import com.example.remote.RemoteControlRepository
 import com.example.sip.KotlinSipEngine
 import com.example.sip.SipEngine
+import com.example.telecom.MissedCallNotificationHelper
 import com.example.telecom.SimCallManager
 import com.example.telecom.SipForegroundService
 import com.example.telecom.SoftphoneConnectionService
+import com.google.firebase.FirebaseApp
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.launch
 
 class MySoftphoneApp : Application() {
 
@@ -30,6 +43,11 @@ class MySoftphoneApp : Application() {
         private set
     lateinit var analytics: com.example.analytics.AppAnalytics
         private set
+
+    var remoteControlRepository: RemoteControlRepository? = null
+        private set
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
@@ -52,10 +70,57 @@ class MySoftphoneApp : Application() {
         simCallManager = SimCallManager(this)
 
         SipForegroundService.ensureChannels(this)
+        MissedCallNotificationHelper.ensureChannel(this)
+        MissedCallNotificationHelper.syncFromPrefs(this)
+        BroadcastNotificationHelper.ensureChannel(this)
         SoftphoneConnectionService.registerPhoneAccount(this)
+
+        initRemoteControlSync()
+    }
+
+    private fun initRemoteControlSync() {
+        val repo = runCatching {
+            if (FirebaseApp.getApps(this).isEmpty()) {
+                FirebaseApp.initializeApp(this)
+            }
+            val databaseId = getString(R.string.firestore_database_id)
+            val db = FirebaseFirestore.getInstance(databaseId)
+            RemoteControlRepository(db)
+        }.getOrNull() ?: return
+
+        remoteControlRepository = repo
+
+        appScope.launch {
+            repo.observeGlobalConfig()
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                }
+                .collect { config ->
+                    if (config != null) {
+                        BroadcastNotificationHelper.notifyConfigUpdatesIfNeeded(this@MySoftphoneApp, config)
+                    }
+                }
+        }
+
+        appScope.launch {
+            repo.observePublishedNotices()
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                }
+                .collect { notices ->
+                    BroadcastNotificationHelper.notifyNewBroadcastsIfNeeded(this@MySoftphoneApp, notices)
+                }
+        }
     }
 
     override fun onTerminate() {
+        appScope.cancel()
         dtmfTonePlayer.release()
         sipEngine.shutdown()
         super.onTerminate()

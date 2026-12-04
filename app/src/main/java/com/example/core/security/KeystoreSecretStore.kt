@@ -2,6 +2,7 @@ package com.example.core.security
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.Uri
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -125,8 +126,65 @@ class KeystoreSecretStore(context: Context) {
         }.getOrNull()
     }
 
+    data class PortalCredentials(
+        val username: String,
+        val password: String
+    )
+
+    fun savePortalCredentials(portalUrl: String, username: String, password: String) {
+        val cleanUser = username.trim()
+        if (cleanUser.isEmpty() || password.isEmpty()) return
+        val host = portalHostKey(portalUrl)
+        saveEncrypted(portalUserKey(host), cleanUser)
+        saveEncrypted(portalPwdKey(host), password)
+    }
+
+    fun getPortalCredentials(portalUrl: String): PortalCredentials? {
+        val host = portalHostKey(portalUrl)
+        val user = readDecrypted(portalUserKey(host))?.trim().orEmpty()
+        val pwd = readDecrypted(portalPwdKey(host)).orEmpty()
+        if (user.isNotEmpty() && pwd.isNotEmpty()) {
+            return PortalCredentials(user, pwd)
+        }
+        val legacyHost = "default_portal"
+        if (host != legacyHost) {
+            val lUser = readDecrypted(portalUserKey(legacyHost))?.trim().orEmpty()
+            val lPwd = readDecrypted(portalPwdKey(legacyHost)).orEmpty()
+            if (lUser.isNotEmpty() && lPwd.isNotEmpty()) {
+                return PortalCredentials(lUser, lPwd)
+            }
+        }
+        return null
+    }
+
+    fun hasPortalCredentials(portalUrl: String): Boolean = getPortalCredentials(portalUrl) != null
+
+    fun clearPortalCredentials(portalUrl: String? = null) {
+        val editor = prefs.edit()
+        if (portalUrl.isNullOrBlank()) {
+            prefs.all.keys
+                .filter { it.startsWith("portal_user_") || it.startsWith("portal_pwd_") }
+                .forEach { editor.remove(it) }
+        } else {
+            val host = portalHostKey(portalUrl)
+            editor.remove(portalUserKey(host))
+            editor.remove(portalPwdKey(host))
+        }
+        editor.commit()
+    }
+
+    private fun portalHostKey(portalUrl: String): String {
+        val host = runCatching { Uri.parse(portalUrl.trim()).host }.getOrNull()
+            ?.lowercase()
+            ?.removePrefix("www.")
+            ?.trim()
+        return if (!host.isNullOrBlank()) host else "default_portal"
+    }
+
     private fun sipKey(accountId: Long) = "sip_pwd_$accountId"
     private fun turnKey(accountId: Long) = "turn_pwd_$accountId"
+    private fun portalUserKey(host: String) = "portal_user_$host"
+    private fun portalPwdKey(host: String) = "portal_pwd_$host"
 
     companion object {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"

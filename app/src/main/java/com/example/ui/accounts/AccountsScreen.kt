@@ -8,7 +8,6 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -42,8 +41,6 @@ import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
@@ -113,8 +110,14 @@ fun AccountsScreen(
     accounts: List<SipAccount>,
     accountStates: Map<Long, AccountRuntimeState>,
     defaultStunServer: String,
+    remotePortalUrl: String = DEFAULT_AMARIP_PORTAL_URL,
+    balanceCheckerVisible: Boolean = true,
     diagnosticLogs: List<SipDiagnosticLog> = emptyList(),
     loadExistingPassword: (Long) -> String = { "" },
+    hasSavedPortalCredentials: (String) -> Boolean = { false },
+    loadPortalCredentials: (String) -> Pair<String, String>? = { null },
+    onSavePortalCredentials: (String, String, String) -> Unit = { _, _, _ -> },
+    onClearPortalCredentials: (String) -> Unit = {},
     onNavigateBack: () -> Unit,
     onSaveAccount: (
         existing: SipAccount?,
@@ -164,6 +167,7 @@ fun AccountsScreen(
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         floatingActionButton = {
             FloatingActionButton(
                 onClick = {
@@ -212,26 +216,23 @@ fun AccountsScreen(
                             text = "SIP Accounts & Balance",
                             style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold)
                         )
-                        Text(
-                            text = "Credentials encrypted with Android Keystore",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
-                    LiquidGlassCircleButton(
-                        size = 44.dp,
-                        onClick = {
-                            portalBalanceAccount = accounts.firstOrNull { it.isDefaultOutgoing } ?: accounts.firstOrNull()
-                            showPortalDialog = true
-                        },
-                        modifier = Modifier.testTag("accounts_portal_button")
-                    ) {
-                        Icon(
-                            Icons.Filled.AccountBalanceWallet,
-                            contentDescription = "Open Balance Web Portal",
-                            tint = EmeraldCall,
-                            modifier = Modifier.size(20.dp)
-                        )
+                    if (balanceCheckerVisible) {
+                        LiquidGlassCircleButton(
+                            size = 44.dp,
+                            onClick = {
+                                portalBalanceAccount = accounts.firstOrNull { it.isDefaultOutgoing } ?: accounts.firstOrNull()
+                                showPortalDialog = true
+                            },
+                            modifier = Modifier.testTag("accounts_portal_button")
+                        ) {
+                            Icon(
+                                Icons.Filled.AccountBalanceWallet,
+                                contentDescription = "Open Balance Web Portal",
+                                tint = EmeraldCall,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                     if (accounts.isNotEmpty()) {
                         Spacer(modifier = Modifier.width(8.dp))
@@ -267,49 +268,51 @@ fun AccountsScreen(
                             },
                             modifier = Modifier.testTag("accounts_empty_add_button")
                         )
-                        LiquidGlassCard(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("accounts_empty_portal_card"),
-                            shape = RoundedCornerShape(22.dp),
-                            onClick = {
-                                portalBalanceAccount = null
-                                showPortalDialog = true
-                            }
-                        ) {
-                            Row(
+                        if (balanceCheckerVisible) {
+                            LiquidGlassCard(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(16.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.AccountBalanceWallet,
-                                    contentDescription = "Balance Web Portal",
-                                    tint = EmeraldCall,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "AmarIP Balance Web Portal",
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
-                                    )
-                                    Text(
-                                        text = DEFAULT_AMARIP_PORTAL_URL,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = EmeraldCall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    .testTag("accounts_empty_portal_card"),
+                                shape = RoundedCornerShape(22.dp),
+                                onClick = {
+                                    portalBalanceAccount = null
+                                    showPortalDialog = true
                                 }
-                                OutlinedButton(
-                                    onClick = {
-                                        portalBalanceAccount = null
-                                        showPortalDialog = true
-                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Open")
+                                    Icon(
+                                        imageVector = Icons.Filled.AccountBalanceWallet,
+                                        contentDescription = "Balance Web Portal",
+                                        tint = EmeraldCall,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Balance Portal",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                        )
+                                        Text(
+                                            text = "Check & auto-sync account balance",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = EmeraldCall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            portalBalanceAccount = null
+                                            showPortalDialog = true
+                                        }
+                                    ) {
+                                        Text("Open")
+                                    }
                                 }
                             }
                         }
@@ -460,32 +463,25 @@ fun AccountsScreen(
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                             }
-                                            OutlinedButton(
-                                                onClick = {
-                                                    portalBalanceAccount = account
-                                                    showPortalDialog = true
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                                modifier = Modifier.testTag("account_open_portal_${account.id}")
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Language,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(15.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Text("Portal")
+                                            if (balanceCheckerVisible) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        portalBalanceAccount = account
+                                                        showPortalDialog = true
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                    modifier = Modifier.testTag("account_open_portal_${account.id}")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Language,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(15.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("Portal")
+                                                }
                                             }
                                         }
-                                    }
-
-                                    if (!runtime?.publicEndpoint.isNullOrBlank()) {
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        Text(
-                                            text = "STUN/Local Endpoint: ${runtime?.publicEndpoint}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
                                     }
 
                                     Spacer(modifier = Modifier.height(6.dp))
@@ -587,8 +583,11 @@ fun AccountsScreen(
     deleteCandidate?.let { acc ->
         AlertDialog(
             onDismissRequest = { deleteCandidate = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
             title = { Text("Delete SIP Account?") },
-            text = { Text("This removes '${acc.accountName}' and erases its Keystore-encrypted credentials.") },
+            text = { Text("This removes '${acc.accountName}' and erases its saved credentials.") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -622,7 +621,12 @@ fun AccountsScreen(
         val acc = portalBalanceAccount
         BalancePortalDialog(
             account = acc,
+            portalUrl = remotePortalUrl.ifBlank { DEFAULT_AMARIP_PORTAL_URL },
             currentBalance = acc?.let { accountStates[it.id]?.accountBalance },
+            hasSavedPortalCredentials = hasSavedPortalCredentials,
+            loadPortalCredentials = loadPortalCredentials,
+            onSavePortalCredentials = onSavePortalCredentials,
+            onClearPortalCredentials = onClearPortalCredentials,
             onSaveBalance = { syncedText, isAuto ->
                 val targetId = acc?.id ?: -1L
                 onSavePortalBalance(targetId, syncedText, isAuto)
@@ -645,17 +649,18 @@ private fun isDirectBalanceApiUrl(url: String): Boolean {
 @Composable
 private fun BalancePortalDialog(
     account: SipAccount?,
+    portalUrl: String,
     currentBalance: String?,
+    hasSavedPortalCredentials: (String) -> Boolean,
+    loadPortalCredentials: (String) -> Pair<String, String>?,
+    onSavePortalCredentials: (String, String, String) -> Unit,
+    onClearPortalCredentials: (String) -> Unit,
     onSaveBalance: (String, Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     BackHandler(onBack = onDismiss)
-    val initialUrl = remember(account?.id, account?.balanceApiUrl) {
-        val raw = account?.balanceApiUrl?.trim().orEmpty()
-        if (isDirectBalanceApiUrl(raw)) DEFAULT_AMARIP_PORTAL_URL else normalizePortalUrl(raw)
-    }
+    val fixedPortalUrl = portalUrl.ifBlank { DEFAULT_AMARIP_PORTAL_URL }
     val currency = account?.balanceCurrency?.ifBlank { "BDT" } ?: "BDT"
-    var urlInput by remember { mutableStateOf(initialUrl) }
     var manualBalance by remember(currentBalance) {
         mutableStateOf(
             currentBalance?.takeIf { bal -> bal.any { it.isDigit() } }.orEmpty()
@@ -663,6 +668,10 @@ private fun BalancePortalDialog(
     }
     var lastAutoSynced by remember { mutableStateOf("") }
     var autoSyncConfirmed by remember { mutableStateOf(false) }
+    var autoLoginSaved by remember {
+        mutableStateOf(hasSavedPortalCredentials(fixedPortalUrl))
+    }
+    var autoLoginAttemptCount by remember { mutableIntStateOf(0) }
     var loadProgress by remember { mutableIntStateOf(0) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
@@ -711,6 +720,7 @@ private fun BalancePortalDialog(
                 .fillMaxHeight(0.88f),
             shape = RoundedCornerShape(26.dp),
             color = glassContainerColor(elevated = true, alphaBoost = 0.16f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
             border = BorderStroke(1.dp, glassBorderBrush())
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
@@ -734,43 +744,57 @@ private fun BalancePortalDialog(
                     )
                     IconButton(
                         onClick = {
-                            urlInput = DEFAULT_AMARIP_PORTAL_URL
-                            webViewRef?.loadUrl(DEFAULT_AMARIP_PORTAL_URL)
+                            webViewRef?.reload()
                         },
-                        modifier = Modifier.size(48.dp)
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = "Refresh Portal"
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            webViewRef?.loadUrl(fixedPortalUrl)
+                        },
+                        modifier = Modifier.size(44.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Home,
-                            contentDescription = "Open AmarIP Portal"
+                            contentDescription = "Portal Home"
                         )
                     }
                     TextButton(onClick = onDismiss) { Text("Close") }
                 }
 
-                // URL navigation bar
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    OutlinedTextField(
-                        value = urlInput,
-                        onValueChange = { urlInput = it },
-                        singleLine = true,
-                        label = { Text("Portal URL") },
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(
-                        onClick = {
-                            val target = urlInput.trim().let {
-                                if (it.startsWith("http://") || it.startsWith("https://")) it else "https://$it"
-                            }
-                            urlInput = target
-                            webViewRef?.loadUrl(target)
-                        },
-                        modifier = Modifier.size(48.dp)
+                if (autoLoginSaved) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Load Portal URL")
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = null,
+                            tint = EmeraldCall,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Auto-login saved • Stays signed in",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EmeraldCall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = {
+                                onClearPortalCredentials(fixedPortalUrl)
+                                autoLoginSaved = false
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        ) {
+                            Text("Forget", color = MaterialTheme.colorScheme.error)
+                        }
                     }
                 }
 
@@ -806,6 +830,15 @@ private fun BalancePortalDialog(
                                 settings.allowContentAccess = false
                                 settings.useWideViewPort = true
                                 settings.loadWithOverviewMode = true
+                                addJavascriptInterface(
+                                    PortalCredentialBridge { capturedUser, capturedPwd ->
+                                        post {
+                                            onSavePortalCredentials(fixedPortalUrl, capturedUser, capturedPwd)
+                                            autoLoginSaved = true
+                                        }
+                                    },
+                                    "AndroidPortalBridge"
+                                )
                                 webChromeClient = object : WebChromeClient() {
                                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                         loadProgress = newProgress
@@ -818,7 +851,6 @@ private fun BalancePortalDialog(
                                     ): Boolean {
                                         val nextUrl = request?.url?.toString().orEmpty()
                                         if (nextUrl.startsWith("https://") || nextUrl.startsWith("http://")) {
-                                            urlInput = nextUrl
                                             runCatching { CookieManager.getInstance().flush() }
                                             return false
                                         }
@@ -827,16 +859,32 @@ private fun BalancePortalDialog(
 
                                     override fun onPageFinished(view: WebView?, url: String?) {
                                         super.onPageFinished(view, url)
-                                        if (!url.isNullOrBlank()) {
-                                            urlInput = url
-                                        }
                                         runCatching { CookieManager.getInstance().flush() }
-                                        extractAndAutoSync(view, isAuto = true)
-                                        view?.postDelayed({ extractAndAutoSync(view, isAuto = true) }, 800L)
-                                        view?.postDelayed({ extractAndAutoSync(view, isAuto = true) }, 2200L)
+                                        val wv = view ?: return
+                                        wv.evaluateJavascript(buildPortalCredentialCaptureJs(), null)
+                                        wv.postDelayed({
+                                            wv.evaluateJavascript(buildPortalCredentialCaptureJs(), null)
+                                        }, 800L)
+
+                                        val creds = loadPortalCredentials(fixedPortalUrl)
+                                        if (creds != null && autoLoginAttemptCount < 2) {
+                                            wv.postDelayed({
+                                                wv.evaluateJavascript(
+                                                    buildPortalAutoLoginJs(creds.first, creds.second)
+                                                ) { status ->
+                                                    if (status?.trim('"', ' ') == "submitted") {
+                                                        autoLoginAttemptCount++
+                                                    }
+                                                }
+                                            }, 350L)
+                                        }
+
+                                        extractAndAutoSync(wv, isAuto = true)
+                                        wv.postDelayed({ extractAndAutoSync(wv, isAuto = true) }, 900L)
+                                        wv.postDelayed({ extractAndAutoSync(wv, isAuto = true) }, 2400L)
                                     }
                                 }
-                                loadUrl(initialUrl)
+                                loadUrl(fixedPortalUrl)
                                 webViewRef = this
                             }
                         },
@@ -906,6 +954,7 @@ private fun AccountSipLogsDialog(
                 .fillMaxHeight(0.80f),
             shape = MaterialTheme.shapes.large,
             color = glassContainerColor(elevated = true, alphaBoost = 0.14f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
             border = BorderStroke(1.dp, glassBorderBrush())
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
@@ -1001,9 +1050,8 @@ private fun SipAccountEditorDialog(
     var turnServer by remember { mutableStateOf(existing?.turnServer ?: "") }
     var turnUsername by remember { mutableStateOf(existing?.turnUsername ?: "") }
     var turnCredential by remember { mutableStateOf("") }
-    var balanceApiUrl by remember { mutableStateOf(existing?.balanceApiUrl ?: "") }
-    var balanceCurrency by remember { mutableStateOf(existing?.balanceCurrency ?: "BDT") }
-    var showBalanceOptions by remember { mutableStateOf(existing?.balanceApiUrl?.isNotBlank() == true) }
+    val balanceApiUrl = existing?.balanceApiUrl ?: DEFAULT_AMARIP_PORTAL_URL
+    val balanceCurrency = existing?.balanceCurrency ?: "BDT"
     var selectedAudioCodecs by remember {
         mutableStateOf(existing?.audioCodecs?.toSet() ?: setOf("PCMU", "PCMA"))
     }
@@ -1025,6 +1073,7 @@ private fun SipAccountEditorDialog(
                 .padding(vertical = 24.dp),
             shape = MaterialTheme.shapes.large,
             color = glassContainerColor(elevated = true, alphaBoost = 0.16f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
             border = BorderStroke(1.dp, glassBorderBrush())
         ) {
             Column(
@@ -1037,21 +1086,6 @@ private fun SipAccountEditorDialog(
                     text = if (existing == null) "Add SIP Account" else "Edit SIP Account",
                     style = MaterialTheme.typography.headlineSmall
                 )
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.Filled.Lock,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Passwords are encrypted in Android Keystore",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
 
                 OutlinedTextField(
                     value = accountName,
@@ -1099,19 +1133,15 @@ private fun SipAccountEditorDialog(
                     value = password,
                     onValueChange = { password = it },
                     label = { Text("SIP Password *") },
-                    supportingText = {
-                        Text(
-                            if (password.isNotEmpty() && password.trim() != password) {
-                                "Warning: Password has extra leading/trailing spaces."
-                            } else {
-                                "Tap eye icon to inspect your saved SIP password."
-                            },
-                            color = if (password.isNotEmpty() && password.trim() != password) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        )
+                    supportingText = if (password.isNotEmpty() && password.trim() != password) {
+                        {
+                            Text(
+                                "Warning: Password has extra leading/trailing spaces.",
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    } else {
+                        null
                     },
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Password,
@@ -1223,54 +1253,6 @@ private fun SipAccountEditorDialog(
                             visualTransformation = PasswordVisualTransformation(),
                             singleLine = true,
                             modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-
-                // Expandable Balance Portal / API Configuration
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { showBalanceOptions = !showBalanceOptions }
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.AccountBalanceWallet,
-                        contentDescription = null,
-                        tint = EmeraldCall,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Balance Portal / API (Optional)",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Icon(
-                        imageVector = if (showBalanceOptions) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                        contentDescription = null
-                    )
-                }
-
-                AnimatedVisibility(visible = showBalanceOptions) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = balanceApiUrl,
-                            onValueChange = { balanceApiUrl = it },
-                            label = { Text("Portal or Balance API URL") },
-                            placeholder = { Text(DEFAULT_AMARIP_PORTAL_URL) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = balanceCurrency,
-                            onValueChange = { balanceCurrency = it },
-                            label = { Text("Currency Code (e.g. BDT, USD)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }

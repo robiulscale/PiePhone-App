@@ -264,7 +264,10 @@ class SoftphoneRepository(
             put(CallLog.Calls.TYPE, callType)
             put(CallLog.Calls.DATE, item.timestampMs)
             put(CallLog.Calls.DURATION, item.durationSec.toLong().coerceAtLeast(0L))
-            put(CallLog.Calls.NEW, if (item.outcome == CallOutcome.MISSED) 1 else 0)
+            put(
+                CallLog.Calls.NEW,
+                if (item.direction == CallDirection.INCOMING && item.outcome == CallOutcome.MISSED) 1 else 0
+            )
             if (item.remoteDisplayName.isNotBlank() && item.remoteDisplayName != cleanNumber) {
                 put(CallLog.Calls.CACHED_NAME, item.remoteDisplayName)
             }
@@ -272,6 +275,27 @@ class SoftphoneRepository(
         runCatching {
             context.contentResolver.insert(CallLog.Calls.CONTENT_URI, values) != null
         }.getOrDefault(false)
+    }
+
+    @SuppressLint("MissingPermission")
+    suspend fun markDeviceMissedCallsAsRead() = withContext(Dispatchers.IO) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_CALL_LOG) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return@withContext
+        }
+        val values = android.content.ContentValues().apply {
+            put(CallLog.Calls.NEW, 0)
+            put(CallLog.Calls.IS_READ, 1)
+        }
+        runCatching {
+            context.contentResolver.update(
+                CallLog.Calls.CONTENT_URI,
+                values,
+                "${CallLog.Calls.TYPE} = ? AND (${CallLog.Calls.NEW} = 1 OR ${CallLog.Calls.IS_READ} = 0)",
+                arrayOf(CallLog.Calls.MISSED_TYPE.toString())
+            )
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -386,12 +410,15 @@ class SoftphoneRepository(
 
     fun recordingsDir(): File = com.example.audio.CallRecordingStorage.tempRecordingsDir(context)
 
+    fun recordingsPublicFolderLabel(): String =
+        com.example.audio.CallRecordingStorage.publicFolderDisplayLabel()
+
     suspend fun exportRecordingToPublicStorage(sourceFile: File): String? {
         return com.example.audio.CallRecordingStorage.exportToPublicRecordings(context, sourceFile)
     }
 
-    suspend fun listRecordings(): List<RecordingItem> {
-        return com.example.audio.CallRecordingStorage.listRecordings(context)
+    suspend fun listRecordings(activeRecordingPaths: Set<String> = emptySet()): List<RecordingItem> {
+        return com.example.audio.CallRecordingStorage.listRecordings(context, activeRecordingPaths)
     }
 
     suspend fun deleteRecording(filePath: String) {

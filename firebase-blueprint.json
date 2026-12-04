@@ -1,0 +1,141 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized admin record keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "description": "Verified administrator email."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin entry was created."
+        }
+      },
+      "required": ["email", "createdAt"]
+    },
+    "RemoteAppConfig": {
+      "title": "RemoteAppConfig",
+      "description": "Global remote configuration, app version update gate, center banner, and feature toggles for all Pi Phone clients.",
+      "type": "object",
+      "properties": {
+        "latestVersionCode": { "type": "integer" },
+        "latestVersionName": { "type": "string" },
+        "forceUpdate": { "type": "boolean" },
+        "updateTitle": { "type": "string" },
+        "updateMessage": { "type": "string" },
+        "updateUrl": { "type": "string" },
+        "announcementEnabled": { "type": "boolean" },
+        "announcementTitle": { "type": "string" },
+        "announcementBody": { "type": "string" },
+        "announcementUrl": { "type": "string" },
+        "announcementActionLabel": { "type": "string" },
+        "maintenanceEnabled": { "type": "boolean" },
+        "maintenanceMessage": { "type": "string" },
+        "portalUrl": { "type": "string" },
+        "balanceCheckerVisible": { "type": "boolean" },
+        "developerSectionVisible": { "type": "boolean" },
+        "developerSectionTitle": { "type": "string" },
+        "useCustomSocialLinks": { "type": "boolean" },
+        "updatedByUid": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "latestVersionCode",
+        "latestVersionName",
+        "forceUpdate",
+        "updateTitle",
+        "updateMessage",
+        "updateUrl",
+        "announcementEnabled",
+        "announcementTitle",
+        "announcementBody",
+        "announcementUrl",
+        "announcementActionLabel",
+        "maintenanceEnabled",
+        "maintenanceMessage",
+        "portalUrl",
+        "balanceCheckerVisible",
+        "developerSectionVisible",
+        "developerSectionTitle",
+        "useCustomSocialLinks",
+        "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "BroadcastNotice": {
+      "title": "BroadcastNotice",
+      "description": "Admin-published update notification or broadcast message pushed in real time to all Pi Phone devices.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "actionUrl": { "type": "string" },
+        "priority": { "type": "string", "enum": ["normal", "urgent"] },
+        "published": { "type": "boolean" },
+        "authorUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "title",
+        "body",
+        "actionUrl",
+        "priority",
+        "published",
+        "authorUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SocialLinkItem": {
+      "title": "SocialLinkItem",
+      "description": "Admin-managed social media or website link displayed in Settings on all Pi Phone devices.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "url": { "type": "string" },
+        "platform": {
+          "type": "string",
+          "enum": ["facebook", "whatsapp", "telegram", "youtube", "instagram", "tiktok", "website", "custom"]
+        },
+        "enabled": { "type": "boolean" },
+        "sortOrder": { "type": "integer" },
+        "authorUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "title",
+        "url",
+        "platform",
+        "enabled",
+        "sortOrder",
+        "authorUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Admin allowlist records readable only by the matching authenticated user."
+    },
+    "/app_config/{configId}": {
+      "schema": { "$ref": "#/entities/RemoteAppConfig" },
+      "description": "Global remote configuration document at /app_config/global."
+    },
+    "/broadcast_notices/{noticeId}": {
+      "schema": { "$ref": "#/entities/BroadcastNotice" },
+      "description": "Broadcast notifications and update alerts pushed by Admin to all Pi Phone clients."
+    },
+    "/social_links/{linkId}": {
+      "schema": { "$ref": "#/entities/SocialLinkItem" },
+      "description": "Social media and contact links managed dynamically by Admin."
+    }
+  }
+}

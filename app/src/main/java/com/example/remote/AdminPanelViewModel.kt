@@ -1,0 +1,331 @@
+package com.example.remote
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+class AdminPanelViewModel(
+    private val repository: RemoteControlRepository,
+    private val currentUserId: String
+) : ViewModel() {
+
+    val configState: StateFlow<RemoteUiState<RemoteAppConfig?>> = repository.observeGlobalConfig()
+        .map<RemoteAppConfig?, RemoteUiState<RemoteAppConfig?>> { RemoteUiState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val rootError = firestoreError ?: error
+            Log.w(TAG, "Error observing global config", rootError)
+            emit(RemoteUiState.Error(rootError.message ?: "Failed to load configuration"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = RemoteUiState.Loading
+        )
+
+    val noticesState: StateFlow<RemoteUiState<List<BroadcastNotice>>> = repository.observeAllNoticesForAdmin()
+        .map<List<BroadcastNotice>, RemoteUiState<List<BroadcastNotice>>> { RemoteUiState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val rootError = firestoreError ?: error
+            Log.w(TAG, "Error observing admin notices", rootError)
+            emit(RemoteUiState.Error(rootError.message ?: "Failed to load notices"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = RemoteUiState.Loading
+        )
+
+    val socialLinksState: StateFlow<RemoteUiState<List<SocialLinkItem>>> = repository.observeAllSocialLinksForAdmin()
+        .map<List<SocialLinkItem>, RemoteUiState<List<SocialLinkItem>>> { RemoteUiState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            val rootError = firestoreError ?: error
+            Log.w(TAG, "Error observing social links", rootError)
+            emit(RemoteUiState.Error(rootError.message ?: "Failed to load social links"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = RemoteUiState.Loading
+        )
+
+    private val _isSaving = MutableStateFlow(false)
+    val isSaving: StateFlow<Boolean> = _isSaving.asStateFlow()
+
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    fun clearStatusMessage() {
+        _statusMessage.value = null
+    }
+
+    fun publishNotice(
+        title: String,
+        body: String,
+        actionUrl: String,
+        urgent: Boolean,
+        onPublished: () -> Unit
+    ) {
+        if (currentUserId.isBlank()) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = repository.publishNotice(title, body, actionUrl, urgent)
+            _isSaving.value = false
+            result.onSuccess {
+                _statusMessage.value = "Notification pushed to all Pi Phone devices."
+                onPublished()
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: "Unable to publish notification."
+            }
+        }
+    }
+
+    fun updateNotice(
+        noticeId: String,
+        title: String,
+        body: String,
+        actionUrl: String,
+        urgent: Boolean,
+        onUpdated: () -> Unit
+    ) {
+        if (currentUserId.isBlank()) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = repository.updateNotice(noticeId, title, body, actionUrl, urgent)
+            _isSaving.value = false
+            result.onSuccess {
+                _statusMessage.value = "Notice updated across all devices."
+                onUpdated()
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: "Unable to update notice."
+            }
+        }
+    }
+
+    fun toggleNoticePublished(notice: BroadcastNotice) {
+        if (currentUserId.isBlank()) return
+        viewModelScope.launch {
+            val result = repository.setNoticePublished(notice.id, !notice.published)
+            result.onSuccess {
+                _statusMessage.value = if (!notice.published) "Notice activated." else "Notice paused."
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: "Unable to update notice."
+            }
+        }
+    }
+
+    fun deleteNotice(noticeId: String) {
+        if (currentUserId.isBlank()) return
+        viewModelScope.launch {
+            val result = repository.deleteNotice(noticeId)
+            result.onSuccess {
+                _statusMessage.value = "Notice deleted."
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: "Unable to delete notice."
+            }
+        }
+    }
+
+    fun saveConfig(
+        latestVersionCode: Long,
+        latestVersionName: String,
+        forceUpdate: Boolean,
+        updateTitle: String,
+        updateMessage: String,
+        updateUrl: String,
+        announcementEnabled: Boolean,
+        announcementTitle: String,
+        announcementBody: String,
+        announcementUrl: String,
+        announcementActionLabel: String,
+        maintenanceEnabled: Boolean,
+        maintenanceMessage: String,
+        portalUrl: String,
+        balanceCheckerVisible: Boolean,
+        developerSectionVisible: Boolean,
+        developerSectionTitle: String,
+        useCustomSocialLinks: Boolean
+    ) {
+        if (currentUserId.isBlank()) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = repository.saveGlobalConfig(
+                latestVersionCode = latestVersionCode,
+                latestVersionName = latestVersionName,
+                forceUpdate = forceUpdate,
+                updateTitle = updateTitle,
+                updateMessage = updateMessage,
+                updateUrl = updateUrl,
+                announcementEnabled = announcementEnabled,
+                announcementTitle = announcementTitle,
+                announcementBody = announcementBody,
+                announcementUrl = announcementUrl,
+                announcementActionLabel = announcementActionLabel,
+                maintenanceEnabled = maintenanceEnabled,
+                maintenanceMessage = maintenanceMessage,
+                portalUrl = portalUrl,
+                balanceCheckerVisible = balanceCheckerVisible,
+                developerSectionVisible = developerSectionVisible,
+                developerSectionTitle = developerSectionTitle,
+                useCustomSocialLinks = useCustomSocialLinks
+            )
+            _isSaving.value = false
+            result.onSuccess {
+                _statusMessage.value = "All remote settings pushed to every phone."
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: "Failed to save remote configuration."
+            }
+        }
+    }
+
+    private suspend fun ensureCustomModeSeeded(skipDefaultId: String? = null) {
+        val cfg = (configState.value as? RemoteUiState.Success)?.data
+        val existingLinks = (socialLinksState.value as? RemoteUiState.Success)?.data.orEmpty()
+        if (cfg?.useCustomSocialLinks != true) {
+            if (existingLinks.isEmpty()) {
+                RemoteControlRepository.DEFAULT_SOCIAL_LINKS.forEach { def ->
+                    if (def.id != skipDefaultId) {
+                        repository.saveSocialLink(
+                            linkId = null,
+                            title = def.title,
+                            url = def.url,
+                            platform = def.platform,
+                            enabled = true,
+                            sortOrder = def.sortOrder
+                        )
+                    }
+                }
+            }
+            val nextCfg = (cfg ?: RemoteAppConfig()).copy(useCustomSocialLinks = true)
+            repository.saveGlobalConfigModel(nextCfg)
+        }
+    }
+
+    fun saveSocialLink(
+        editingItem: SocialLinkItem?,
+        title: String,
+        url: String,
+        platform: String,
+        enabled: Boolean,
+        sortOrder: Long,
+        onSaved: () -> Unit
+    ) {
+        if (currentUserId.isBlank()) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            val isEditingSyntheticDefault = editingItem?.id?.startsWith("default_") == true
+            if (isEditingSyntheticDefault) {
+                ensureCustomModeSeeded(skipDefaultId = editingItem?.id)
+            } else {
+                ensureCustomModeSeeded(skipDefaultId = null)
+            }
+            val targetDocId = if (isEditingSyntheticDefault) null else editingItem?.id
+            val result = repository.saveSocialLink(
+                linkId = targetDocId,
+                title = title,
+                url = url,
+                platform = platform,
+                enabled = enabled,
+                sortOrder = sortOrder
+            )
+            _isSaving.value = false
+            result.onSuccess {
+                _statusMessage.value = "Social link updated across all phones."
+                onSaved()
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: "Unable to save link."
+            }
+        }
+    }
+
+    fun toggleSocialLinkEnabled(item: SocialLinkItem) {
+        if (currentUserId.isBlank()) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            if (item.id.startsWith("default_")) {
+                ensureCustomModeSeeded(skipDefaultId = item.id)
+                val res = repository.saveSocialLink(
+                    linkId = null,
+                    title = item.title,
+                    url = item.url,
+                    platform = item.platform,
+                    enabled = !item.enabled,
+                    sortOrder = item.sortOrder
+                )
+                _isSaving.value = false
+                res.onSuccess {
+                    _statusMessage.value = if (!item.enabled) "${item.title} shown." else "${item.title} hidden."
+                }.onFailure { _statusMessage.value = it.message ?: "Failed to update link." }
+            } else {
+                ensureCustomModeSeeded(skipDefaultId = null)
+                val res = repository.setSocialLinkEnabled(item.id, !item.enabled)
+                _isSaving.value = false
+                res.onSuccess {
+                    _statusMessage.value = if (!item.enabled) "${item.title} shown." else "${item.title} hidden."
+                }.onFailure { _statusMessage.value = it.message ?: "Failed to update link." }
+            }
+        }
+    }
+
+    fun deleteSocialLink(item: SocialLinkItem) {
+        if (currentUserId.isBlank()) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            if (item.id.startsWith("default_")) {
+                ensureCustomModeSeeded(skipDefaultId = item.id)
+                _isSaving.value = false
+                _statusMessage.value = "${item.title} removed from all phones."
+            } else {
+                val res = repository.deleteSocialLink(item.id)
+                _isSaving.value = false
+                res.onSuccess {
+                    _statusMessage.value = "${item.title} removed from all phones."
+                }.onFailure { _statusMessage.value = it.message ?: "Unable to delete link." }
+            }
+        }
+    }
+
+    fun resetSocialLinksToDefaults() {
+        if (currentUserId.isBlank()) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            val existingLinks = (socialLinksState.value as? RemoteUiState.Success)?.data.orEmpty()
+            existingLinks.forEach { link ->
+                if (link.id.isNotBlank()) repository.deleteSocialLink(link.id)
+            }
+            val cfg = ((configState.value as? RemoteUiState.Success)?.data ?: RemoteAppConfig())
+                .copy(useCustomSocialLinks = false, developerSectionVisible = true)
+            val res = repository.saveGlobalConfigModel(cfg)
+            _isSaving.value = false
+            res.onSuccess {
+                _statusMessage.value = "Restored default Facebook & WhatsApp links."
+            }.onFailure { _statusMessage.value = it.message ?: "Unable to reset links." }
+        }
+    }
+
+    private companion object {
+        const val TAG = "AdminPanelVM"
+        const val STOP_TIMEOUT_MILLIS = 5000L
+    }
+}

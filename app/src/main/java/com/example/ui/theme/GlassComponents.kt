@@ -25,11 +25,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -164,10 +166,10 @@ fun LiquidGlassBackdrop(
 fun glassContainerColor(elevated: Boolean = false, alphaBoost: Float = 0f): Color {
     val isDark = LocalIsDarkTheme.current
     return if (isDark) {
-        val baseAlpha = (if (elevated) 0.68f else 0.44f) + alphaBoost
-        Color(0xFF172035).copy(alpha = baseAlpha.coerceIn(0f, 0.94f))
+        val baseAlpha = (if (elevated) 0.84f else 0.60f) + alphaBoost
+        Color(0xFF141E33).copy(alpha = baseAlpha.coerceIn(0f, 0.96f))
     } else {
-        val baseAlpha = (if (elevated) 0.78f else 0.60f) + alphaBoost
+        val baseAlpha = (if (elevated) 0.84f else 0.66f) + alphaBoost
         Color.White.copy(alpha = baseAlpha.coerceIn(0f, 0.96f))
     }
 }
@@ -199,6 +201,7 @@ fun LiquidGlassCard(
         ),
         shape = shape,
         color = container,
+        contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(1.dp, borderBrush),
         shadowElevation = 0.dp
     ) {
@@ -224,22 +227,24 @@ fun GroupedGlassItemBox(
         else -> RectangleShape
     }
     val container = glassContainerColor(elevated = false)
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(container)
-            .border(
-                width = 0.8.dp,
-                color = if (LocalIsDarkTheme.current) {
-                    Color.White.copy(alpha = 0.14f)
-                } else {
-                    Color.White.copy(alpha = 0.72f)
-                },
-                shape = shape
-            ),
-        content = content
-    )
+    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(container)
+                .border(
+                    width = 0.8.dp,
+                    color = if (LocalIsDarkTheme.current) {
+                        Color.White.copy(alpha = 0.16f)
+                    } else {
+                        Color.White.copy(alpha = 0.72f)
+                    },
+                    shape = shape
+                ),
+            content = content
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -255,34 +260,37 @@ fun LiquidGlassCircleButton(
 ) {
     val isDark = LocalIsDarkTheme.current
     val resolvedFill = fillColor ?: if (isDark) {
-        Color.White.copy(alpha = if (elevated) 0.17f else 0.11f)
+        Color.White.copy(alpha = if (elevated) 0.20f else 0.14f)
     } else {
         Color.White.copy(alpha = if (elevated) 0.78f else 0.56f)
     }
     val interactionSource = remember { MutableInteractionSource() }
 
-    Box(
-        modifier = modifier
-            .size(size)
-            .clip(CircleShape)
-            .background(resolvedFill, CircleShape)
-            .border(BorderStroke(1.dp, glassBorderBrush()), CircleShape)
-            .combinedClickable(
-                interactionSource = interactionSource,
-                indication = ripple(bounded = true),
-                onClick = onClick,
-                onLongClick = onLongClick
-            ),
-        contentAlignment = Alignment.Center,
-        content = content
-    )
+    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(resolvedFill, CircleShape)
+                .border(BorderStroke(1.dp, glassBorderBrush()), CircleShape)
+                .combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(bounded = true),
+                    onClick = onClick,
+                    onLongClick = onLongClick
+                ),
+            contentAlignment = Alignment.Center,
+            content = content
+        )
+    }
 }
 
 data class GlassNavDestination(
     val route: String,
     val label: String,
     val selectedIcon: ImageVector,
-    val unselectedIcon: ImageVector
+    val unselectedIcon: ImageVector,
+    val badgeCount: Int = 0
 )
 
 @Composable
@@ -318,6 +326,7 @@ fun LiquidGlassFloatingNavBar(
                 .height(64.dp),
             shape = RoundedCornerShape(32.dp),
             color = dockContainer,
+            contentColor = MaterialTheme.colorScheme.onSurface,
             border = BorderStroke(1.dp, glassBorderBrush()),
             shadowElevation = if (isDark) 2.dp else 4.dp
         ) {
@@ -363,12 +372,22 @@ fun LiquidGlassFloatingNavBar(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {
-                            Icon(
-                                imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                contentDescription = dest.label,
-                                tint = contentColor,
-                                modifier = Modifier.size(21.dp)
-                            )
+                            Box(contentAlignment = Alignment.TopEnd) {
+                                Icon(
+                                    imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                    contentDescription = dest.label,
+                                    tint = contentColor,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                                if (dest.badgeCount > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(CoralDanger)
+                                    )
+                                }
+                            }
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = dest.label,

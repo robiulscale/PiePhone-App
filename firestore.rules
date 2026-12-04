@@ -1,0 +1,247 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+             request.auth.token.email_verified == true &&
+             (
+               request.auth.token.email == 'robiulislam86227@gmail.com' ||
+               exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+             );
+    }
+
+    function isValidHttpUrlOrEmpty(val) {
+      return val is string &&
+             val.size() <= 500 &&
+             (val == '' || val.matches('^https?://.*'));
+    }
+
+    function isValidHttpUrlRequired(val) {
+      return val is string &&
+             val.size() >= 8 &&
+             val.size() <= 500 &&
+             val.matches('^https?://.*');
+    }
+
+    function isValidAppConfig(data) {
+      return data.latestVersionCode is int &&
+             data.latestVersionCode >= 1 &&
+             data.latestVersionCode <= 1000000 &&
+             data.latestVersionName is string &&
+             data.latestVersionName.size() >= 1 &&
+             data.latestVersionName.size() <= 32 &&
+             data.forceUpdate is bool &&
+             data.updateTitle is string &&
+             data.updateTitle.size() <= 120 &&
+             data.updateMessage is string &&
+             data.updateMessage.size() <= 1000 &&
+             isValidHttpUrlOrEmpty(data.updateUrl) &&
+             data.announcementEnabled is bool &&
+             data.announcementTitle is string &&
+             data.announcementTitle.size() <= 120 &&
+             data.announcementBody is string &&
+             data.announcementBody.size() <= 1000 &&
+             isValidHttpUrlOrEmpty(data.announcementUrl) &&
+             data.announcementActionLabel is string &&
+             data.announcementActionLabel.size() <= 40 &&
+             data.maintenanceEnabled is bool &&
+             data.maintenanceMessage is string &&
+             data.maintenanceMessage.size() <= 1000 &&
+             isValidHttpUrlOrEmpty(data.portalUrl) &&
+             data.balanceCheckerVisible is bool &&
+             data.developerSectionVisible is bool &&
+             data.developerSectionTitle is string &&
+             data.developerSectionTitle.size() <= 60 &&
+             data.useCustomSocialLinks is bool &&
+             data.updatedByUid is string &&
+             data.updatedByUid.size() >= 1 &&
+             data.updatedByUid.size() <= 128;
+    }
+
+    function isValidBroadcastNotice(data) {
+      return data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 120 &&
+             data.body is string &&
+             data.body.size() >= 1 &&
+             data.body.size() <= 1000 &&
+             isValidHttpUrlOrEmpty(data.actionUrl) &&
+             data.priority is string &&
+             (data.priority == 'normal' || data.priority == 'urgent') &&
+             data.published is bool &&
+             data.authorUid is string &&
+             data.authorUid.size() >= 1 &&
+             data.authorUid.size() <= 128;
+    }
+
+    function isValidSocialLink(data) {
+      return data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 60 &&
+             isValidHttpUrlRequired(data.url) &&
+             data.platform is string &&
+             data.platform in ['facebook', 'whatsapp', 'telegram', 'youtube', 'instagram', 'tiktok', 'website', 'custom'] &&
+             data.enabled is bool &&
+             data.sortOrder is int &&
+             data.sortOrder >= 0 &&
+             data.sortOrder <= 1000 &&
+             data.authorUid is string &&
+             data.authorUid.size() >= 1 &&
+             data.authorUid.size() <= 128;
+    }
+
+    // Admin allowlist documents: readable only by self, never writable from client SDKs
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+      allow list, create, update, delete: if false;
+    }
+
+    // Global Pi Phone remote config: single non-PII document readable by Pi Phone clients, writable only by verified Admin
+    match /app_config/{configId} {
+      allow get: if isValidId(configId) && configId == 'global';
+      allow list: if isAdmin();
+
+      allow create: if isAdmin() &&
+                       isValidId(configId) &&
+                       configId == 'global' &&
+                       incoming().keys().hasAll([
+                         'latestVersionCode', 'latestVersionName', 'forceUpdate',
+                         'updateTitle', 'updateMessage', 'updateUrl',
+                         'announcementEnabled', 'announcementTitle', 'announcementBody',
+                         'announcementUrl', 'announcementActionLabel',
+                         'maintenanceEnabled', 'maintenanceMessage', 'portalUrl',
+                         'balanceCheckerVisible', 'developerSectionVisible',
+                         'developerSectionTitle', 'useCustomSocialLinks',
+                         'updatedByUid', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'latestVersionCode', 'latestVersionName', 'forceUpdate',
+                         'updateTitle', 'updateMessage', 'updateUrl',
+                         'announcementEnabled', 'announcementTitle', 'announcementBody',
+                         'announcementUrl', 'announcementActionLabel',
+                         'maintenanceEnabled', 'maintenanceMessage', 'portalUrl',
+                         'balanceCheckerVisible', 'developerSectionVisible',
+                         'developerSectionTitle', 'useCustomSocialLinks',
+                         'updatedByUid', 'updatedAt'
+                       ]) &&
+                       incoming().updatedByUid == request.auth.uid &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       isValidAppConfig(incoming());
+
+      allow update: if isAdmin() &&
+                       isValidId(configId) &&
+                       configId == 'global' &&
+                       isValidAppConfig(incoming()) &&
+                       incoming().updatedByUid == request.auth.uid &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'latestVersionCode', 'latestVersionName', 'forceUpdate',
+                         'updateTitle', 'updateMessage', 'updateUrl',
+                         'announcementEnabled', 'announcementTitle', 'announcementBody',
+                         'announcementUrl', 'announcementActionLabel',
+                         'maintenanceEnabled', 'maintenanceMessage', 'portalUrl',
+                         'balanceCheckerVisible', 'developerSectionVisible',
+                         'developerSectionTitle', 'useCustomSocialLinks',
+                         'updatedByUid', 'updatedAt'
+                       ]);
+
+      allow delete: if false;
+    }
+
+    // Broadcast notices: published notices readable by all Pi Phone clients via published==true query; all mutations Admin-only
+    match /broadcast_notices/{noticeId} {
+      allow get: if isValidId(noticeId) && (existing().published == true || isAdmin());
+      allow list: if existing().published == true || isAdmin();
+
+      allow create: if isAdmin() &&
+                       isValidId(noticeId) &&
+                       incoming().keys().hasAll([
+                         'title', 'body', 'actionUrl', 'priority',
+                         'published', 'authorUid', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'title', 'body', 'actionUrl', 'priority',
+                         'published', 'authorUid', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().authorUid == request.auth.uid &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       isValidBroadcastNotice(incoming());
+
+      allow update: if isAdmin() &&
+                       isValidId(noticeId) &&
+                       isValidBroadcastNotice(incoming()) &&
+                       incoming().authorUid == existing().authorUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'title', 'body', 'actionUrl', 'priority', 'published', 'updatedAt'
+                       ]);
+
+      allow delete: if isAdmin() && isValidId(noticeId);
+    }
+
+    // Admin-managed social links: enabled links readable by Pi Phone clients via enabled==true query; all mutations Admin-only
+    match /social_links/{linkId} {
+      allow get: if isValidId(linkId) && (existing().enabled == true || isAdmin());
+      allow list: if existing().enabled == true || isAdmin();
+
+      allow create: if isAdmin() &&
+                       isValidId(linkId) &&
+                       incoming().keys().hasAll([
+                         'title', 'url', 'platform', 'enabled', 'sortOrder',
+                         'authorUid', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'title', 'url', 'platform', 'enabled', 'sortOrder',
+                         'authorUid', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().authorUid == request.auth.uid &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       isValidSocialLink(incoming());
+
+      allow update: if isAdmin() &&
+                       isValidId(linkId) &&
+                       isValidSocialLink(incoming()) &&
+                       incoming().authorUid == existing().authorUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'title', 'url', 'platform', 'enabled', 'sortOrder', 'updatedAt'
+                       ]);
+
+      allow delete: if isAdmin() && isValidId(linkId);
+    }
+  }
+}

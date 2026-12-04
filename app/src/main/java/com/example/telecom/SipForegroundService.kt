@@ -29,6 +29,7 @@ class SipForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                clearIncomingNotification(this)
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
@@ -40,7 +41,8 @@ class SipForegroundService : Service() {
                 startWithType(INCOMING_NOTIFICATION_ID, notification, includeMic = false)
             }
             else -> {
-                val title = intent?.getStringExtra(EXTRA_TITLE) ?: "PI Phone SIP Active"
+                clearIncomingNotification(this)
+                val title = intent?.getStringExtra(EXTRA_TITLE) ?: "Pi Phone Ready"
                 val body = intent?.getStringExtra(EXTRA_BODY) ?: "Listening for incoming SIP calls"
                 val notification = buildOngoingNotification(this, title, body)
                 val isCallActive = title.startsWith("Call:")
@@ -75,8 +77,11 @@ class SipForegroundService : Service() {
     }
 
     companion object {
-        const val CHANNEL_ONGOING = "mysoftphone_sip_ongoing"
-        const val CHANNEL_INCOMING = "mysoftphone_sip_incoming"
+        private const val LEGACY_CHANNEL_ONGOING = "mysoftphone_sip_ongoing"
+        private const val LEGACY_CHANNEL_INCOMING = "mysoftphone_sip_incoming"
+
+        const val CHANNEL_ONGOING = "piphone_sip_status_v2"
+        const val CHANNEL_INCOMING = "piphone_sip_incoming_v2"
         const val ONGOING_NOTIFICATION_ID = 4101
         const val INCOMING_NOTIFICATION_ID = 4102
 
@@ -91,12 +96,17 @@ class SipForegroundService : Service() {
         fun ensureChannels(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
             val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            // Remove legacy channels whose showBadge defaulted to true on earlier installs
+            runCatching { mgr.deleteNotificationChannel(LEGACY_CHANNEL_ONGOING) }
+            runCatching { mgr.deleteNotificationChannel(LEGACY_CHANNEL_INCOMING) }
+
             val ongoing = NotificationChannel(
                 CHANNEL_ONGOING,
                 "SIP Registration & Active Calls",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
                 description = "Keeps SIP signaling and active voice calls running in the background"
+                setShowBadge(false)
             }
             val incoming = NotificationChannel(
                 CHANNEL_INCOMING,
@@ -105,12 +115,14 @@ class SipForegroundService : Service() {
             ).apply {
                 description = "High-priority alerts for incoming VoIP calls"
                 enableVibration(true)
+                setShowBadge(false)
             }
             mgr.createNotificationChannel(ongoing)
             mgr.createNotificationChannel(incoming)
         }
 
         fun buildOngoingNotification(context: Context, title: String, body: String): Notification {
+            ensureChannels(context)
             val launchIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
@@ -125,12 +137,15 @@ class SipForegroundService : Service() {
                 .setContentTitle(title)
                 .setContentText(body)
                 .setOngoing(true)
+                .setNumber(0)
+                .setBadgeIconType(NotificationCompat.BADGE_ICON_NONE)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setContentIntent(pi)
                 .build()
         }
 
         fun buildIncomingCallNotification(context: Context, caller: String, account: String): Notification {
+            ensureChannels(context)
             val launchIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
             }
@@ -142,14 +157,23 @@ class SipForegroundService : Service() {
             )
             return NotificationCompat.Builder(context, CHANNEL_INCOMING)
                 .setSmallIcon(R.mipmap.ic_launcher)
-                .setContentTitle("Incoming SIP Call")
+                .setContentTitle("Incoming Call")
                 .setContentText("$caller via $account")
                 .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setNumber(0)
+                .setBadgeIconType(NotificationCompat.BADGE_ICON_NONE)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setFullScreenIntent(pi, true)
                 .setContentIntent(pi)
                 .setAutoCancel(true)
                 .build()
+        }
+
+        fun clearIncomingNotification(context: Context) {
+            runCatching {
+                val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                mgr.cancel(INCOMING_NOTIFICATION_ID)
+            }
         }
 
         fun startOrUpdate(context: Context, title: String, body: String) {
@@ -183,6 +207,7 @@ class SipForegroundService : Service() {
         }
 
         fun stop(context: Context) {
+            clearIncomingNotification(context)
             val intent = Intent(context, SipForegroundService::class.java).apply {
                 action = ACTION_STOP
             }
