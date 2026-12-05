@@ -1,7 +1,7 @@
 {
   "firestore": [
     {
-      "database": "ai-studio-android-mysoftph-61fb673c-4e9e-4f91-849b-9770ea3cf749",
+      "database": "ai-studio-android-piephone-48953cce-465d-42db-a71b-7853ac324118",
       "rules": "firestore.rules"
     }
   ],

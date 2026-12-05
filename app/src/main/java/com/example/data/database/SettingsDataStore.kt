@@ -33,6 +33,8 @@ class SettingsDataStore(private val context: Context) {
         val PUSH_DEVICE_TOKEN = stringPreferencesKey("push_device_token")
         val REDACT_LOGS = booleanPreferencesKey("redact_logs")
         val SAVED_BALANCES_JSON = stringPreferencesKey("saved_balances_json")
+        val DEVICE_INSTALL_ID = stringPreferencesKey("device_install_id")
+        val PRO_LICENSE_KEY = stringPreferencesKey("pro_license_key")
     }
 
     val settingsFlow: Flow<SoftphoneSettings> = context.settingsDataStore.data.map { prefs ->
@@ -99,6 +101,39 @@ class SettingsDataStore(private val context: Context) {
 
     val savedBalancesFlow: Flow<Map<Long, String>> = context.settingsDataStore.data.map { prefs ->
         parseBalancesJson(prefs[Keys.SAVED_BALANCES_JSON])
+    }
+
+    val proLicenseKeyFlow: Flow<String> = context.settingsDataStore.data.map { prefs ->
+        prefs[Keys.PRO_LICENSE_KEY].orEmpty()
+    }
+
+    suspend fun getOrCreateDeviceInstallId(): String {
+        var resolved = ""
+        context.settingsDataStore.edit { prefs ->
+            val existing = prefs[Keys.DEVICE_INSTALL_ID]?.trim().orEmpty()
+            if (existing.length >= 8) {
+                resolved = existing
+            } else {
+                val created = "DEV-${java.util.UUID.randomUUID().toString().replace("-", "").take(20).uppercase()}"
+                prefs[Keys.DEVICE_INSTALL_ID] = created
+                resolved = created
+            }
+        }
+        return resolved
+    }
+
+    suspend fun saveProLicenseKey(key: String) {
+        val clean = key.trim().uppercase()
+        if (clean.isBlank()) return
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.PRO_LICENSE_KEY] = clean
+        }
+    }
+
+    suspend fun clearProLicenseKey() {
+        context.settingsDataStore.edit { prefs ->
+            prefs.remove(Keys.PRO_LICENSE_KEY)
+        }
     }
 
     suspend fun saveAccountBalance(accountId: Long, balanceText: String) {

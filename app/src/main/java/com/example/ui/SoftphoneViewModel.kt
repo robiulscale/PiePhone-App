@@ -36,17 +36,26 @@ import com.example.core.model.SoftphoneSettings
 import com.example.push.PushGatewayClient
 import com.example.remote.BroadcastNotice
 import com.example.remote.BroadcastNotificationHelper
+import com.example.remote.ProFeature
+import com.example.remote.ProLicense
 import com.example.remote.RemoteAppConfig
+import com.example.remote.RemoteBannerPrefs
 import com.example.remote.SocialLinkItem
+import com.example.remote.authStateFlow
+import com.example.remote.isAuthorizedAdmin
+import com.example.remote.isFeatureLocked
 import com.example.telecom.MissedCallNotificationHelper
 import com.example.telecom.SimCallManager
 import com.example.telecom.SimSlotOption
 import com.example.telecom.SipForegroundService
 import com.example.ui.accounts.AmarIpPortalBalanceSyncer
 import com.example.ui.accounts.DEFAULT_AMARIP_PORTAL_URL
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -58,6 +67,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
@@ -216,6 +226,57 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
             ?: flowOf(emptyList())
         ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    private val _proPaywallRequest = MutableSharedFlow<ProFeature>(extraBufferCapacity = 4)
+    val proPaywallRequest: SharedFlow<ProFeature> = _proPaywallRequest.asSharedFlow()
+
+    val savedProLicenseKey: StateFlow<String> = repository.settingsDataStore.proLicenseKeyFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, "")
+
+    private val _deviceInstallId = MutableStateFlow("")
+    val deviceInstallId: StateFlow<String> = _deviceInstallId.asStateFlow()
+
+    val isPublisherDevice: StateFlow<Boolean> = RemoteBannerPrefs.observeIsPublisherDevice(app)
+
+    val isAdminSignedIn: StateFlow<Boolean> = runCatching {
+        Firebase.auth.authStateFlow()
+            .combine(_deviceInstallId) { user, _ ->
+                val admin = isAuthorizedAdmin(user)
+                if (admin) {
+                    RemoteBannerPrefs.setPublisherDevice(app, true)
+                }
+                admin
+            }
+    }.getOrElse { flowOf(false) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val activeProLicense: StateFlow<ProLicense?> = savedProLicenseKey
+        .flatMapLatest { key ->
+            val repo = app.remoteControlRepository
+            if (key.isBlank() || repo == null) {
+                flowOf(null)
+            } else {
+                repo.observeLicenseByKey(key).catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    emit(null)
+                }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val hasProAccess: StateFlow<Boolean> = combine(
+        isAdminSignedIn,
+        activeProLicense,
+        _deviceInstallId
+    ) { isAdmin, license, deviceId ->
+        if (isAdmin) return@combine true
+        if (license == null || !license.active) return@combine false
+        license.boundDeviceId.isBlank() || (deviceId.isNotBlank() && license.boundDeviceId == deviceId)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
     val socialLinks: StateFlow<List<SocialLinkItem>> = (
         app.remoteControlRepository?.observeEnabledSocialLinks()
             ?.catch { error ->
@@ -268,6 +329,10 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     init {
+        viewModelScope.launch {
+            _deviceInstallId.value = repository.settingsDataStore.getOrCreateDeviceInstallId()
+        }
+
         runCatching {
             connectivityManager.registerDefaultNetworkCallback(networkCallback)
         }
@@ -546,6 +611,16 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
         accountIdOverride: Long? = null,
         isVideo: Boolean = false
     ) {
+        val cfg = remoteConfig.value
+        val pro = hasProAccess.value
+        if (cfg.isFeatureLocked(ProFeature.SIP_CALLS, pro)) {
+            _proPaywallRequest.tryEmit(ProFeature.SIP_CALLS)
+            return
+        }
+        if (isVideo && cfg.isFeatureLocked(ProFeature.VIDEO_CALLS, pro)) {
+            _proPaywallRequest.tryEmit(ProFeature.VIDEO_CALLS)
+            return
+        }
         val target = (targetOverride ?: _dialInput.value).trim()
         if (target.isBlank()) {
             _uiMessages.tryEmit("Enter a phone number or SIP URI to call.")
@@ -716,6 +791,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun maybeAutoRecordCall(call: ActiveCallSession) {
+        if (remoteConfig.value.isFeatureLocked(ProFeature.CALL_RECORDING, hasProAccess.value)) return
         if (!settings.value.recordingEnabled) return
         if (call.isRecording) {
             autoRecordedCallIds.add(call.callId)
@@ -757,6 +833,10 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun toggleCallRecording() {
+        if (remoteConfig.value.isFeatureLocked(ProFeature.CALL_RECORDING, hasProAccess.value)) {
+            _proPaywallRequest.tryEmit(ProFeature.CALL_RECORDING)
+            return
+        }
         val call = activeCall.value ?: return
         if (!settings.value.recordingEnabled) {
             _uiMessages.tryEmit("Call recording is disabled in Settings.")
@@ -1395,6 +1475,36 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun isKeystoreReady(): Boolean = repository.secretStore.isKeystoreReady()
+
+    fun activateProLicense(licenseKey: String, onResult: (Result<Unit>) -> Unit) {
+        val repo = app.remoteControlRepository
+        if (repo == null) {
+            onResult(Result.failure(IllegalStateException("Cloud licensing is unavailable right now.")))
+            return
+        }
+        viewModelScope.launch {
+            val deviceId = _deviceInstallId.value.ifBlank {
+                repository.settingsDataStore.getOrCreateDeviceInstallId().also {
+                    _deviceInstallId.value = it
+                }
+            }
+            val res = repo.claimAndVerifyLicense(licenseKey, deviceId)
+            res.onSuccess { claimed ->
+                repository.settingsDataStore.saveProLicenseKey(claimed.id)
+                _uiMessages.tryEmit("Pi Phone Pro activated on this device!")
+                onResult(Result.success(Unit))
+            }.onFailure { err ->
+                onResult(Result.failure(err))
+            }
+        }
+    }
+
+    fun clearProLicense() {
+        viewModelScope.launch {
+            repository.settingsDataStore.clearProLicenseKey()
+            _uiMessages.tryEmit("Pro license removed from this device.")
+        }
+    }
 
     fun isAnalyticsEnabled(): Boolean = analytics.isEnabled
 

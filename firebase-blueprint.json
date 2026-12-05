@@ -40,6 +40,16 @@
         "developerSectionVisible": { "type": "boolean" },
         "developerSectionTitle": { "type": "string" },
         "useCustomSocialLinks": { "type": "boolean" },
+        "paidModeEnabled": { "type": "boolean" },
+        "paidLockFullApp": { "type": "boolean" },
+        "paidLockSipCalls": { "type": "boolean" },
+        "paidLockVideoCalls": { "type": "boolean" },
+        "paidLockRecording": { "type": "boolean" },
+        "paidLockBalancePortal": { "type": "boolean" },
+        "paidTitle": { "type": "string" },
+        "paidMessage": { "type": "string" },
+        "paidPriceLabel": { "type": "string" },
+        "paidContactUrl": { "type": "string" },
         "updatedByUid": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -62,7 +72,39 @@
         "developerSectionVisible",
         "developerSectionTitle",
         "useCustomSocialLinks",
+        "paidModeEnabled",
+        "paidLockFullApp",
+        "paidLockSipCalls",
+        "paidLockVideoCalls",
+        "paidLockRecording",
+        "paidLockBalancePortal",
+        "paidTitle",
+        "paidMessage",
+        "paidPriceLabel",
+        "paidContactUrl",
         "updatedByUid",
+        "updatedAt"
+      ]
+    },
+    "ProLicense": {
+      "title": "ProLicense",
+      "description": "Admin-issued Pro activation key for unlocking Paid Mode features on a Pi Phone device.",
+      "type": "object",
+      "properties": {
+        "label": { "type": "string" },
+        "active": { "type": "boolean" },
+        "boundDeviceId": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "claimedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "label",
+        "active",
+        "boundDeviceId",
+        "authorUid",
+        "createdAt",
         "updatedAt"
       ]
     },
@@ -157,6 +199,10 @@
     "/app_config/{configId}": {
       "schema": { "$ref": "#/entities/RemoteAppConfig" },
       "description": "Global remote configuration document at /app_config/global."
+    },
+    "/pro_licenses/{licenseId}": {
+      "schema": { "$ref": "#/entities/ProLicense" },
+      "description": "Pro license keys created by Admin and claimed once per device."
     },
     "/broadcast_notices/{noticeId}": {
       "schema": { "$ref": "#/entities/BroadcastNotice" },

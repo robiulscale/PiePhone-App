@@ -27,7 +27,7 @@ service cloud.firestore {
       return isSignedIn() &&
              request.auth.token.email_verified == true &&
              (
-               request.auth.token.email == 'robiulislam86227@gmail.com' ||
+               request.auth.token.email == 'mdrobiulislamy75@gmail.com' ||
                exists(/databases/$(database)/documents/admins/$(request.auth.uid))
              );
     }
@@ -75,9 +75,41 @@ service cloud.firestore {
              data.developerSectionTitle is string &&
              data.developerSectionTitle.size() <= 60 &&
              data.useCustomSocialLinks is bool &&
+             data.paidModeEnabled is bool &&
+             data.paidLockFullApp is bool &&
+             data.paidLockSipCalls is bool &&
+             data.paidLockVideoCalls is bool &&
+             data.paidLockRecording is bool &&
+             data.paidLockBalancePortal is bool &&
+             data.paidTitle is string &&
+             data.paidTitle.size() <= 80 &&
+             data.paidMessage is string &&
+             data.paidMessage.size() <= 1000 &&
+             data.paidPriceLabel is string &&
+             data.paidPriceLabel.size() <= 40 &&
+             isValidHttpUrlOrEmpty(data.paidContactUrl) &&
              data.updatedByUid is string &&
              data.updatedByUid.size() >= 1 &&
              data.updatedByUid.size() <= 128;
+    }
+
+    function isValidLicenseId(id) {
+      return id is string &&
+             id.size() >= 6 &&
+             id.size() <= 64 &&
+             id.matches('^[A-Za-z0-9_\\-]+$');
+    }
+
+    function isValidProLicense(data) {
+      return data.label is string &&
+             data.label.size() <= 80 &&
+             data.active is bool &&
+             data.boundDeviceId is string &&
+             data.boundDeviceId.size() <= 128 &&
+             data.authorUid is string &&
+             data.authorUid.size() >= 1 &&
+             data.authorUid.size() <= 128 &&
+             (!('claimedAt' in data) || data.claimedAt is timestamp);
     }
 
     function isValidBroadcastNotice(data) {
@@ -154,6 +186,9 @@ service cloud.firestore {
                          'maintenanceEnabled', 'maintenanceMessage', 'portalUrl',
                          'balanceCheckerVisible', 'developerSectionVisible',
                          'developerSectionTitle', 'useCustomSocialLinks',
+                         'paidModeEnabled', 'paidLockFullApp', 'paidLockSipCalls',
+                         'paidLockVideoCalls', 'paidLockRecording', 'paidLockBalancePortal',
+                         'paidTitle', 'paidMessage', 'paidPriceLabel', 'paidContactUrl',
                          'updatedByUid', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
@@ -164,6 +199,9 @@ service cloud.firestore {
                          'maintenanceEnabled', 'maintenanceMessage', 'portalUrl',
                          'balanceCheckerVisible', 'developerSectionVisible',
                          'developerSectionTitle', 'useCustomSocialLinks',
+                         'paidModeEnabled', 'paidLockFullApp', 'paidLockSipCalls',
+                         'paidLockVideoCalls', 'paidLockRecording', 'paidLockBalancePortal',
+                         'paidTitle', 'paidMessage', 'paidPriceLabel', 'paidContactUrl',
                          'updatedByUid', 'updatedAt'
                        ]) &&
                        incoming().updatedByUid == request.auth.uid &&
@@ -186,10 +224,63 @@ service cloud.firestore {
                          'maintenanceEnabled', 'maintenanceMessage', 'portalUrl',
                          'balanceCheckerVisible', 'developerSectionVisible',
                          'developerSectionTitle', 'useCustomSocialLinks',
+                         'paidModeEnabled', 'paidLockFullApp', 'paidLockSipCalls',
+                         'paidLockVideoCalls', 'paidLockRecording', 'paidLockBalancePortal',
+                         'paidTitle', 'paidMessage', 'paidPriceLabel', 'paidContactUrl',
                          'updatedByUid', 'updatedAt'
                        ]);
 
       allow delete: if false;
+    }
+
+    // Pro license keys: Admin manages all keys; app clients can read exact key or claim an unclaimed active key once
+    match /pro_licenses/{licenseId} {
+      allow get: if isValidLicenseId(licenseId);
+      allow list: if isAdmin();
+
+      allow create: if isAdmin() &&
+                       isValidLicenseId(licenseId) &&
+                       incoming().keys().hasAll([
+                         'label', 'active', 'boundDeviceId',
+                         'authorUid', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'label', 'active', 'boundDeviceId',
+                         'authorUid', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().authorUid == request.auth.uid &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       isValidProLicense(incoming());
+
+      allow update: if (
+                         isAdmin() &&
+                         isValidLicenseId(licenseId) &&
+                         isValidProLicense(incoming()) &&
+                         incoming().authorUid == existing().authorUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp &&
+                         incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'label', 'active', 'boundDeviceId', 'updatedAt'
+                         ])
+                       ) || (
+                         isValidLicenseId(licenseId) &&
+                         existing().active == true &&
+                         existing().boundDeviceId == '' &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'boundDeviceId', 'claimedAt'
+                         ]) &&
+                         incoming().boundDeviceId is string &&
+                         incoming().boundDeviceId.size() >= 8 &&
+                         incoming().boundDeviceId.size() <= 128 &&
+                         incoming().claimedAt is timestamp &&
+                         incoming().claimedAt <= request.time
+                       );
+
+      allow delete: if isAdmin() && isValidLicenseId(licenseId);
     }
 
     // Broadcast notices: published notices readable by all Pi Phone clients via published==true query; all mutations Admin-only

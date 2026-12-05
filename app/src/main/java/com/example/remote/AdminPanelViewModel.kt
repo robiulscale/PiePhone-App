@@ -88,6 +88,24 @@ class AdminPanelViewModel(
                 initialValue = RemoteUiState.Loading
             )
 
+    val licensesState: StateFlow<RemoteUiState<List<ProLicense>>> =
+        repository.observeAllLicensesForAdmin()
+            .map<List<ProLicense>, RemoteUiState<List<ProLicense>>> { RemoteUiState.Success(it) }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                val rootError = firestoreError ?: error
+                Log.w(TAG, "Error observing pro licenses", rootError)
+                emit(RemoteUiState.Error(rootError.message ?: "Failed to load Pro licenses"))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = RemoteUiState.Loading
+            )
+
     private val _isSaving = MutableStateFlow(false)
     val isSaving: StateFlow<Boolean> = _isSaving.asStateFlow()
 
@@ -183,7 +201,17 @@ class AdminPanelViewModel(
         balanceCheckerVisible: Boolean,
         developerSectionVisible: Boolean,
         developerSectionTitle: String,
-        useCustomSocialLinks: Boolean
+        useCustomSocialLinks: Boolean,
+        paidModeEnabled: Boolean = false,
+        paidLockFullApp: Boolean = false,
+        paidLockSipCalls: Boolean = false,
+        paidLockVideoCalls: Boolean = true,
+        paidLockRecording: Boolean = true,
+        paidLockBalancePortal: Boolean = false,
+        paidTitle: String = RemoteAppConfig.DEFAULT_PAID_TITLE,
+        paidMessage: String = RemoteAppConfig.DEFAULT_PAID_MESSAGE,
+        paidPriceLabel: String = "",
+        paidContactUrl: String = ""
     ) {
         if (currentUserId.isBlank()) return
         viewModelScope.launch {
@@ -206,13 +234,126 @@ class AdminPanelViewModel(
                 balanceCheckerVisible = balanceCheckerVisible,
                 developerSectionVisible = developerSectionVisible,
                 developerSectionTitle = developerSectionTitle,
-                useCustomSocialLinks = useCustomSocialLinks
+                useCustomSocialLinks = useCustomSocialLinks,
+                paidModeEnabled = paidModeEnabled,
+                paidLockFullApp = paidLockFullApp,
+                paidLockSipCalls = paidLockSipCalls,
+                paidLockVideoCalls = paidLockVideoCalls,
+                paidLockRecording = paidLockRecording,
+                paidLockBalancePortal = paidLockBalancePortal,
+                paidTitle = paidTitle,
+                paidMessage = paidMessage,
+                paidPriceLabel = paidPriceLabel,
+                paidContactUrl = paidContactUrl
             )
             _isSaving.value = false
             result.onSuccess {
                 _statusMessage.value = "All remote settings pushed to every phone."
             }.onFailure { err ->
                 _statusMessage.value = err.message ?: "Failed to save remote configuration."
+            }
+        }
+    }
+
+    fun savePaidSettings(
+        paidModeEnabled: Boolean,
+        paidLockFullApp: Boolean,
+        paidLockSipCalls: Boolean,
+        paidLockVideoCalls: Boolean,
+        paidLockRecording: Boolean,
+        paidLockBalancePortal: Boolean,
+        paidTitle: String,
+        paidMessage: String,
+        paidPriceLabel: String,
+        paidContactUrl: String
+    ) {
+        if (currentUserId.isBlank()) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            val current = (configState.value as? RemoteUiState.Success)?.data ?: RemoteAppConfig()
+            val updated = current.copy(
+                paidModeEnabled = paidModeEnabled,
+                paidLockFullApp = paidLockFullApp,
+                paidLockSipCalls = paidLockSipCalls,
+                paidLockVideoCalls = paidLockVideoCalls,
+                paidLockRecording = paidLockRecording,
+                paidLockBalancePortal = paidLockBalancePortal,
+                paidTitle = paidTitle.trim().ifBlank { RemoteAppConfig.DEFAULT_PAID_TITLE },
+                paidMessage = paidMessage.trim().ifBlank { RemoteAppConfig.DEFAULT_PAID_MESSAGE },
+                paidPriceLabel = paidPriceLabel.trim(),
+                paidContactUrl = paidContactUrl.trim()
+            )
+            val result = repository.saveGlobalConfigModel(updated)
+            _isSaving.value = false
+            result.onSuccess {
+                _statusMessage.value = if (paidModeEnabled) {
+                    "Paid Mode ENABLED across all phones."
+                } else {
+                    "Paid Mode OFF — all features are now free."
+                }
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: "Failed to save Paid Mode settings."
+            }
+        }
+    }
+
+    fun createLicense(licenseKey: String, label: String, onCreated: () -> Unit) {
+        if (currentUserId.isBlank()) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = repository.createLicense(licenseKey, label)
+            _isSaving.value = false
+            result.onSuccess { key ->
+                _statusMessage.value = "Pro license '$key' created."
+                onCreated()
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: "Unable to create license key."
+            }
+        }
+    }
+
+    fun toggleLicenseActive(license: ProLicense) {
+        if (currentUserId.isBlank()) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = repository.setLicenseActive(license.id, !license.active)
+            _isSaving.value = false
+            result.onSuccess {
+                _statusMessage.value = if (!license.active) {
+                    "License '${license.id}' activated."
+                } else {
+                    "License '${license.id}' paused."
+                }
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: "Unable to update license."
+            }
+        }
+    }
+
+    fun resetLicenseDevice(license: ProLicense) {
+        if (currentUserId.isBlank()) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = repository.resetLicenseDeviceBinding(license.id)
+            _isSaving.value = false
+            result.onSuccess {
+                _statusMessage.value = "Device lock cleared for '${license.id}'."
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: "Unable to reset device binding."
+            }
+        }
+    }
+
+    fun deleteLicense(license: ProLicense) {
+        if (currentUserId.isBlank()) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            val result = repository.deleteLicense(license.id)
+            _isSaving.value = false
+            result.onSuccess {
+                _statusMessage.value = "License '${license.id}' deleted."
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: "Unable to delete license."
             }
         }
     }

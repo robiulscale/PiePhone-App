@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.PlayCircle
@@ -49,10 +50,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -88,6 +89,7 @@ import com.example.remote.AdminSignInOutcome
 import com.example.remote.AppUpdateRelease
 import com.example.remote.BroadcastNotice
 import com.example.remote.RemoteAppConfig
+import com.example.remote.RemoteBannerPrefs
 import com.example.remote.RemoteControlRepository
 import com.example.remote.RemoteUiState
 import com.example.remote.SocialLinkItem
@@ -96,6 +98,10 @@ import com.example.remote.authStateFlow
 import com.example.remote.isAuthorizedAdmin
 import com.example.remote.signInAdminWithGoogle
 import com.example.remote.signOutAdmin
+import com.example.ui.components.SOCIAL_PLATFORM_OPTIONS
+import com.example.ui.components.SocialPlatformAvatar
+import com.example.ui.components.inferSocialPlatformFromInput
+import com.example.ui.components.socialPlatformDisplayLabel
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.CoralDanger
 import com.example.ui.theme.EmeraldCall
@@ -266,6 +272,9 @@ fun AdminPanelDialog(
                     }
 
                     else -> {
+                        LaunchedEffect(user.uid) {
+                            RemoteBannerPrefs.setPublisherDevice(context, true)
+                        }
                         key(user.uid) {
                             val adminVm: AdminPanelViewModel = viewModel(
                                 key = user.uid,
@@ -300,14 +309,18 @@ private fun AdminConsoleBody(
     viewModel: AdminPanelViewModel,
     adminEmail: String
 ) {
+    val context = LocalContext.current
     val configState by viewModel.configState.collectAsStateWithLifecycle()
     val noticesState by viewModel.noticesState.collectAsStateWithLifecycle()
     val updateReleasesState by viewModel.updateReleasesState.collectAsStateWithLifecycle()
+    val licensesState by viewModel.licensesState.collectAsStateWithLifecycle()
     val socialLinksState by viewModel.socialLinksState.collectAsStateWithLifecycle()
     val isSaving by viewModel.isSaving.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
+    var localToastMessage by remember { mutableStateOf<String?>(null) }
+    val bannerMessage = localToastMessage ?: statusMessage
 
     Column(modifier = Modifier.fillMaxSize()) {
         Text(
@@ -315,7 +328,7 @@ private fun AdminConsoleBody(
             style = MaterialTheme.typography.labelMedium,
             color = EmeraldCall
         )
-        if (!statusMessage.isNullOrBlank()) {
+        if (!bannerMessage.isNullOrBlank()) {
             Spacer(modifier = Modifier.height(6.dp))
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -327,18 +340,26 @@ private fun AdminConsoleBody(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = statusMessage.orEmpty(),
+                        text = bannerMessage,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(onClick = { viewModel.clearStatusMessage() }) { Text("OK") }
+                    TextButton(
+                        onClick = {
+                            localToastMessage = null
+                            viewModel.clearStatusMessage()
+                        }
+                    ) { Text("OK") }
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        TabRow(selectedTabIndex = selectedTab) {
+        ScrollableTabRow(
+            selectedTabIndex = selectedTab,
+            edgePadding = 0.dp
+        ) {
             Tab(
                 selected = selectedTab == 0,
                 onClick = { selectedTab = 0 },
@@ -354,6 +375,12 @@ private fun AdminConsoleBody(
             Tab(
                 selected = selectedTab == 2,
                 onClick = { selectedTab = 2 },
+                text = { Text("Paid / Pro", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                icon = { Icon(Icons.Filled.Lock, contentDescription = null) }
+            )
+            Tab(
+                selected = selectedTab == 3,
+                onClick = { selectedTab = 3 },
                 text = { Text("Social Links", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 icon = { Icon(Icons.Filled.Link, contentDescription = null) }
             )
@@ -380,6 +407,7 @@ private fun AdminConsoleBody(
                 updateReleasesState = updateReleasesState,
                 isSaving = isSaving,
                 onPublishUpdate = { verCode, verName, force, updTitle, updMsg, updUrl, done ->
+                    RemoteBannerPrefs.setPublisherDevice(context, true)
                     viewModel.publishUpdateRelease(
                         versionCode = verCode,
                         versionName = verName,
@@ -391,6 +419,7 @@ private fun AdminConsoleBody(
                     )
                 },
                 onEditUpdate = { releaseId, verCode, verName, force, updTitle, updMsg, updUrl, active, done ->
+                    RemoteBannerPrefs.setPublisherDevice(context, true)
                     viewModel.updateUpdateRelease(
                         releaseId = releaseId,
                         versionCode = verCode,
@@ -403,7 +432,10 @@ private fun AdminConsoleBody(
                         onUpdated = done
                     )
                 },
-                onToggleUpdateActive = { viewModel.toggleUpdateReleaseActive(it) },
+                onToggleUpdateActive = {
+                    RemoteBannerPrefs.setPublisherDevice(context, true)
+                    viewModel.toggleUpdateReleaseActive(it)
+                },
                 onDeleteUpdate = { viewModel.deleteUpdateRelease(it) },
                 onSaveAppSettings = { annOn, annTitle, annBody, annUrl, annLabel, maintOn, maintMsg, portalUrl, balVisible, devVisible, devTitle ->
                     val current = (configState as? RemoteUiState.Success)?.data
@@ -425,12 +457,49 @@ private fun AdminConsoleBody(
                         balanceCheckerVisible = balVisible,
                         developerSectionVisible = devVisible,
                         developerSectionTitle = devTitle,
-                        useCustomSocialLinks = current?.useCustomSocialLinks ?: false
+                        useCustomSocialLinks = current?.useCustomSocialLinks ?: false,
+                        paidModeEnabled = current?.paidModeEnabled ?: false,
+                        paidLockFullApp = current?.paidLockFullApp ?: false,
+                        paidLockSipCalls = current?.paidLockSipCalls ?: false,
+                        paidLockVideoCalls = current?.paidLockVideoCalls ?: true,
+                        paidLockRecording = current?.paidLockRecording ?: true,
+                        paidLockBalancePortal = current?.paidLockBalancePortal ?: false,
+                        paidTitle = current?.paidTitle ?: RemoteAppConfig.DEFAULT_PAID_TITLE,
+                        paidMessage = current?.paidMessage ?: RemoteAppConfig.DEFAULT_PAID_MESSAGE,
+                        paidPriceLabel = current?.paidPriceLabel.orEmpty(),
+                        paidContactUrl = current?.paidContactUrl.orEmpty()
                     )
                 }
             )
 
-            2 -> SocialLinksTab(
+            2 -> PaidControlTab(
+                configState = configState,
+                licensesState = licensesState,
+                isSaving = isSaving,
+                onSavePaidSettings = { enabled, fullApp, sipCalls, videoCalls, recording, portal, pTitle, pMessage, pPrice, pUrl ->
+                    viewModel.savePaidSettings(
+                        paidModeEnabled = enabled,
+                        paidLockFullApp = fullApp,
+                        paidLockSipCalls = sipCalls,
+                        paidLockVideoCalls = videoCalls,
+                        paidLockRecording = recording,
+                        paidLockBalancePortal = portal,
+                        paidTitle = pTitle,
+                        paidMessage = pMessage,
+                        paidPriceLabel = pPrice,
+                        paidContactUrl = pUrl
+                    )
+                },
+                onCreateLicense = { key, label, done ->
+                    viewModel.createLicense(key, label, done)
+                },
+                onToggleLicenseActive = { viewModel.toggleLicenseActive(it) },
+                onResetLicenseDevice = { viewModel.resetLicenseDevice(it) },
+                onDeleteLicense = { viewModel.deleteLicense(it) },
+                onCopyToast = { msg -> localToastMessage = msg }
+            )
+
+            3 -> SocialLinksTab(
                 configState = configState,
                 socialLinksState = socialLinksState,
                 isSaving = isSaving,
@@ -729,6 +798,14 @@ private fun RemoteConfigTab(
                         ?: (BuildConfig.VERSION_CODE + 1L)).toString()
                 )
             }
+            val suggestedVersionName = remember(existing?.latestVersionName) {
+                suggestNextVersionName(
+                    baseName = existing?.latestVersionName?.takeIf {
+                        it.isNotBlank() && existing.latestVersionCode > BuildConfig.VERSION_CODE
+                    } ?: BuildConfig.VERSION_NAME,
+                    incrementLast = existing?.latestVersionCode?.let { it <= BuildConfig.VERSION_CODE } ?: true
+                )
+            }
             var versionName by remember {
                 mutableStateOf(
                     existing?.latestVersionName?.takeIf {
@@ -736,7 +813,7 @@ private fun RemoteConfigTab(
                     } ?: ""
                 )
             }
-            var forceUpdate by remember { mutableStateOf(false) }
+            var forceUpdate by remember { mutableStateOf(true) }
             var updateTitle by remember { mutableStateOf("") }
             var updateMessage by remember { mutableStateOf("") }
             var updateUrl by remember { mutableStateOf(existing?.updateUrl.orEmpty()) }
@@ -774,6 +851,11 @@ private fun RemoteConfigTab(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary
                 )
+                Text(
+                    text = "Updates never pop up on this Admin phone. Older app versions on other phones are blocked automatically.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = versionCodeText,
@@ -786,7 +868,7 @@ private fun RemoteConfigTab(
                     OutlinedTextField(
                         value = versionName,
                         onValueChange = { if (it.length <= 32) versionName = it },
-                        label = { Text("Version Name (e.g. 1.1)") },
+                        label = { Text("Version Name (e.g. $suggestedVersionName)") },
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
@@ -804,7 +886,7 @@ private fun RemoteConfigTab(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Mandatory Update (Hide Skip)", style = MaterialTheme.typography.bodyMedium)
+                    Text("Block Old Versions (Mandatory)", style = MaterialTheme.typography.bodyMedium)
                     Switch(checked = forceUpdate, onCheckedChange = { forceUpdate = it })
                 }
                 OutlinedTextField(
@@ -835,7 +917,7 @@ private fun RemoteConfigTab(
                         val verCode = versionCodeText.toLongOrNull()?.coerceIn(1L, 1_000_000L)
                             ?: (BuildConfig.VERSION_CODE + 1L)
                         val cleanVerName = versionName.trim().ifBlank {
-                            if (verCode > BuildConfig.VERSION_CODE) "1.${verCode - 1}" else BuildConfig.VERSION_NAME
+                            suggestNextVersionName(BuildConfig.VERSION_NAME, incrementLast = true)
                         }
                         val cleanTitle = updateTitle.trim().ifBlank { "Pi Phone v$cleanVerName Update" }
                         onPublishUpdate(
@@ -848,7 +930,7 @@ private fun RemoteConfigTab(
                         ) {
                             versionCodeText = (verCode + 1L).toString()
                             versionName = ""
-                            forceUpdate = false
+                            forceUpdate = true
                             updateTitle = ""
                             updateMessage = ""
                         }
@@ -1295,6 +1377,13 @@ private fun SocialLinksTab(
                                     modifier = Modifier.padding(10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    SocialPlatformAvatar(
+                                        platform = item.platform,
+                                        title = item.title,
+                                        url = item.url,
+                                        size = 36.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = item.title,
@@ -1310,7 +1399,7 @@ private fun SocialLinksTab(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = "${item.platform.replaceFirstChar { it.uppercase() }} • ${if (item.enabled) "Visible" else "Hidden"}",
+                                            text = "${socialPlatformDisplayLabel(item.platform)} • ${if (item.enabled) "Visible" else "Hidden"}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (item.enabled) EmeraldCall else AmberWarning
                                         )
@@ -1359,8 +1448,9 @@ private fun SocialLinksTab(
 
     if (editorOpen) {
         val target = editingTarget
-        val platforms = remember {
-            listOf("facebook", "whatsapp", "telegram", "youtube", "instagram", "tiktok", "website", "custom")
+        val platforms = SOCIAL_PLATFORM_OPTIONS
+        val defaultLabels = remember {
+            platforms.map { socialPlatformDisplayLabel(it) }.toSet()
         }
         var platform by remember(target) { mutableStateOf(target?.platform ?: "facebook") }
         var title by remember(target) { mutableStateOf(target?.title ?: "Facebook") }
@@ -1372,10 +1462,23 @@ private fun SocialLinksTab(
 
         AlertDialog(
             onDismissRequest = { editorOpen = false },
-            title = { Text(if (target == null) "Add Social / Web Link" else "Edit Link") },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    SocialPlatformAvatar(
+                        platform = platform,
+                        title = title,
+                        url = url,
+                        size = 34.dp
+                    )
+                    Text(if (target == null) "Add Social / Web Link" else "Edit Link")
+                }
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Platform", style = MaterialTheme.typography.labelMedium)
+                    Text("Select Platform (Logo Auto-Matches)", style = MaterialTheme.typography.labelMedium)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1387,29 +1490,50 @@ private fun SocialLinksTab(
                                 selected = platform == plat,
                                 onClick = {
                                     platform = plat
-                                    if (target == null || title in platforms.map { it.replaceFirstChar { c -> c.uppercase() } } || title == "WhatsApp" || title == "YouTube" || title == "TikTok") {
-                                        title = when (plat) {
-                                            "whatsapp" -> "WhatsApp"
-                                            "youtube" -> "YouTube"
-                                            "tiktok" -> "TikTok"
-                                            else -> plat.replaceFirstChar { it.uppercase() }
-                                        }
+                                    if (target == null || title.isBlank() || title in defaultLabels) {
+                                        title = socialPlatformDisplayLabel(plat)
                                     }
                                 },
-                                label = { Text(plat.replaceFirstChar { it.uppercase() }) }
+                                leadingIcon = {
+                                    SocialPlatformAvatar(
+                                        platform = plat,
+                                        title = socialPlatformDisplayLabel(plat),
+                                        size = 18.dp
+                                    )
+                                },
+                                label = { Text(socialPlatformDisplayLabel(plat)) }
                             )
                         }
                     }
                     OutlinedTextField(
                         value = title,
-                        onValueChange = { if (it.length <= 60) title = it },
+                        onValueChange = { nextTitle ->
+                            if (nextTitle.length <= 60) {
+                                title = nextTitle
+                                val inferred = inferSocialPlatformFromInput(nextTitle, url)
+                                if (inferred != null) {
+                                    platform = inferred
+                                }
+                            }
+                        },
                         label = { Text("Display Name") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = url,
-                        onValueChange = { if (it.length <= 500) url = it },
+                        onValueChange = { nextUrl ->
+                            if (nextUrl.length <= 500) {
+                                url = nextUrl
+                                val inferred = inferSocialPlatformFromInput(title, nextUrl)
+                                if (inferred != null) {
+                                    platform = inferred
+                                    if (title.isBlank() || title in defaultLabels) {
+                                        title = socialPlatformDisplayLabel(inferred)
+                                    }
+                                }
+                            }
+                        },
                         label = { Text("Link URL (https://...)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -1438,11 +1562,16 @@ private fun SocialLinksTab(
             confirmButton = {
                 Button(
                     onClick = {
+                        val effectivePlatform = if (platform == "custom") {
+                            inferSocialPlatformFromInput(title, url) ?: "custom"
+                        } else {
+                            platform
+                        }
                         onSaveLink(
                             target,
                             title,
                             url,
-                            platform,
+                            effectivePlatform,
                             enabled,
                             orderText.toLongOrNull() ?: 0L
                         ) {
@@ -1458,5 +1587,17 @@ private fun SocialLinksTab(
                 TextButton(onClick = { editorOpen = false }) { Text("Cancel") }
             }
         )
+    }
+}
+
+private fun suggestNextVersionName(baseName: String, incrementLast: Boolean): String {
+    val clean = baseName.trim().ifBlank { "1.0.1" }
+    if (!incrementLast) return clean
+    val parts = clean.split('.')
+    val lastNum = parts.lastOrNull()?.toIntOrNull()
+    return if (lastNum != null) {
+        (parts.dropLast(1) + (lastNum + 1).toString()).joinToString(".")
+    } else {
+        "$clean.1"
     }
 }

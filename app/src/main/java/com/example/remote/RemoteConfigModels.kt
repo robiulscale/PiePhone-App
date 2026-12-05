@@ -6,6 +6,14 @@ import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 
+enum class ProFeature(val displayName: String) {
+    FULL_APP("Pi Phone Pro Access"),
+    SIP_CALLS("SIP VoIP Calling & Accounts"),
+    VIDEO_CALLS("SIP Video Calling"),
+    CALL_RECORDING("Call Recording & Playback"),
+    BALANCE_PORTAL("Balance Web Portal")
+}
+
 @Keep
 @IgnoreExtraProperties
 data class RemoteAppConfig(
@@ -28,8 +36,52 @@ data class RemoteAppConfig(
     val developerSectionVisible: Boolean = true,
     val developerSectionTitle: String = "Developer",
     val useCustomSocialLinks: Boolean = false,
+    val paidModeEnabled: Boolean = false,
+    val paidLockFullApp: Boolean = false,
+    val paidLockSipCalls: Boolean = false,
+    val paidLockVideoCalls: Boolean = true,
+    val paidLockRecording: Boolean = true,
+    val paidLockBalancePortal: Boolean = false,
+    val paidTitle: String = DEFAULT_PAID_TITLE,
+    val paidMessage: String = DEFAULT_PAID_MESSAGE,
+    val paidPriceLabel: String = "",
+    val paidContactUrl: String = "",
     val updatedByUid: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    companion object {
+        const val DEFAULT_PAID_TITLE = "Pi Phone Pro"
+        const val DEFAULT_PAID_MESSAGE =
+            "Paid mode is active. Enter your Pro license key or contact the administrator to unlock this feature."
+    }
+}
+
+fun RemoteAppConfig?.isFeatureLocked(
+    feature: ProFeature,
+    hasProAccess: Boolean
+): Boolean {
+    if (this == null || !paidModeEnabled || hasProAccess) return false
+    if (paidLockFullApp) return true
+    return when (feature) {
+        ProFeature.FULL_APP -> paidLockFullApp
+        ProFeature.SIP_CALLS -> paidLockSipCalls
+        ProFeature.VIDEO_CALLS -> paidLockVideoCalls
+        ProFeature.CALL_RECORDING -> paidLockRecording
+        ProFeature.BALANCE_PORTAL -> paidLockBalancePortal
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class ProLicense(
+    @DocumentId val id: String = "",
+    val label: String = "",
+    val active: Boolean = true,
+    val boundDeviceId: String = "",
+    val authorUid: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    @ServerTimestamp val claimedAt: Timestamp? = null
 )
 
 @Keep

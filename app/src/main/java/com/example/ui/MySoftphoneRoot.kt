@@ -14,7 +14,10 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,15 +28,19 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Contacts
@@ -60,6 +67,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -91,11 +100,16 @@ import androidx.navigation.compose.rememberNavController
 import com.example.BuildConfig
 import com.example.core.model.CallState
 import com.example.core.model.DeviceContact
+import com.example.remote.ProFeature
+import com.example.remote.RemoteBannerPrefs
+import com.example.remote.isFeatureLocked
 import com.example.telecom.SimCallManager
 import com.example.ui.accounts.AccountsScreen
 import com.example.ui.accounts.DEFAULT_AMARIP_PORTAL_URL
+import com.example.ui.admin.AdminPanelDialog
 import com.example.ui.calling.ActiveCallScreen
 import com.example.ui.components.MakeCallsWithSheet
+import com.example.ui.components.ProPaywallDialog
 import com.example.ui.contacts.ContactDetailScreen
 import com.example.ui.contacts.ContactsScreen
 import com.example.ui.dialer.DialerScreen
@@ -143,11 +157,46 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
     val publishedNotices by viewModel.publishedNotices.collectAsStateWithLifecycle()
     val socialLinks by viewModel.socialLinks.collectAsStateWithLifecycle()
     val unreadMissedCount by viewModel.unreadMissedCount.collectAsStateWithLifecycle()
+    val hasProAccess by viewModel.hasProAccess.collectAsStateWithLifecycle()
+    val isAdminSignedIn by viewModel.isAdminSignedIn.collectAsStateWithLifecycle()
+    val isPublisherDevice by viewModel.isPublisherDevice.collectAsStateWithLifecycle()
+    val isAdminOrPublisher = isAdminSignedIn || isPublisherDevice
+    val savedProLicenseKey by viewModel.savedProLicenseKey.collectAsStateWithLifecycle()
+    val deviceInstallId by viewModel.deviceInstallId.collectAsStateWithLifecycle()
 
-    var dismissedNoticeId by remember { mutableStateOf<String?>(null) }
-    var dismissedAnnouncementSig by remember { mutableStateOf<String?>(null) }
-    var dismissedUpdateSig by remember { mutableStateOf<String?>(null) }
-    var dismissedMaintenance by remember { mutableStateOf(false) }
+    val isFullAppLocked = remember(remoteConfig, hasProAccess) {
+        remoteConfig.isFeatureLocked(ProFeature.FULL_APP, hasProAccess)
+    }
+    val isSipCallsLocked = remember(remoteConfig, hasProAccess) {
+        remoteConfig.isFeatureLocked(ProFeature.SIP_CALLS, hasProAccess)
+    }
+    val isVideoCallsLocked = remember(remoteConfig, hasProAccess) {
+        remoteConfig.isFeatureLocked(ProFeature.VIDEO_CALLS, hasProAccess)
+    }
+    val isRecordingLocked = remember(remoteConfig, hasProAccess) {
+        remoteConfig.isFeatureLocked(ProFeature.CALL_RECORDING, hasProAccess)
+    }
+    val isPortalLocked = remember(remoteConfig, hasProAccess) {
+        remoteConfig.isFeatureLocked(ProFeature.BALANCE_PORTAL, hasProAccess)
+    }
+
+    var activePaywallFeature by remember { mutableStateOf<ProFeature?>(null) }
+    var showProStatusDialog by remember { mutableStateOf(false) }
+    var showAdminFromPaywall by remember { mutableStateOf(false) }
+
+    var bannerClockMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var dismissedNoticesMap by remember {
+        mutableStateOf(RemoteBannerPrefs.getDismissedNotices(context))
+    }
+    var dismissedAnnouncement by remember {
+        mutableStateOf(RemoteBannerPrefs.getDismissedAnnouncement(context))
+    }
+    var dismissedUpdate by remember {
+        mutableStateOf(RemoteBannerPrefs.getDismissedUpdate(context))
+    }
+    var dismissedMaintenance by remember {
+        mutableStateOf(RemoteBannerPrefs.getDismissedMaintenance(context))
+    }
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -409,6 +458,19 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
         }
     }
 
+    LaunchedEffect(Unit) {
+        viewModel.proPaywallRequest.collect { feature ->
+            activePaywallFeature = feature
+        }
+    }
+
+    LaunchedEffect(remoteConfig, hasProAccess) {
+        val current = activePaywallFeature
+        if (current != null && !remoteConfig.isFeatureLocked(current, hasProAccess)) {
+            activePaywallFeature = null
+        }
+    }
+
     MySoftphoneTheme(themeMode = settings.themeMode) {
         val navController = rememberNavController()
         val navBackStackEntry by navController.currentBackStackEntryAsState()
@@ -426,6 +488,7 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
         DisposableEffect(lifecycleOwner) {
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
+                    bannerClockMs = System.currentTimeMillis()
                     viewModel.onAppCheckedFromLauncher(viewingRecents = latestRoute == ROUTE_HISTORY)
                 }
             }
@@ -551,8 +614,14 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                                     onClearInput = viewModel::clearDialInput,
                                     onCallClick = { openMakeCallsWith(dialInput) },
                                     onSipVideoCall = { number ->
-                                        launchWithSipPermissions(needsVideo = true) {
-                                            viewModel.placeSipCall(targetOverride = number, isVideo = true)
+                                        if (isSipCallsLocked) {
+                                            activePaywallFeature = ProFeature.SIP_CALLS
+                                        } else if (isVideoCallsLocked) {
+                                            activePaywallFeature = ProFeature.VIDEO_CALLS
+                                        } else {
+                                            launchWithSipPermissions(needsVideo = true) {
+                                                viewModel.placeSipCall(targetOverride = number, isVideo = true)
+                                            }
                                         }
                                     },
                                     onOpenContactDetail = { contact ->
@@ -624,6 +693,11 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                                     isKeystoreReady = viewModel.isKeystoreReady(),
                                     remoteConfig = remoteConfig,
                                     socialLinks = socialLinks,
+                                    hasProAccess = hasProAccess,
+                                    savedProLicenseKey = savedProLicenseKey,
+                                    isRecordingLocked = isRecordingLocked,
+                                    onOpenProDialog = { showProStatusDialog = true },
+                                    onRecordingLocked = { activePaywallFeature = ProFeature.CALL_RECORDING },
                                     onNavigateBack = { navController.popBackStack() },
                                     onOpenAccounts = { navController.navigate(ROUTE_ACCOUNTS) },
                                     onUpdateSettings = viewModel::updateSettings,
@@ -645,6 +719,10 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                                     remotePortalUrl = remoteConfig?.portalUrl?.takeIf { it.startsWith("http") }
                                         ?: DEFAULT_AMARIP_PORTAL_URL,
                                     balanceCheckerVisible = remoteConfig?.balanceCheckerVisible != false,
+                                    isSipCallsLocked = isSipCallsLocked,
+                                    isPortalLocked = isPortalLocked,
+                                    onSipCallsLocked = { activePaywallFeature = ProFeature.SIP_CALLS },
+                                    onPortalLocked = { activePaywallFeature = ProFeature.BALANCE_PORTAL },
                                     diagnosticLogs = diagnosticLogs,
                                     loadExistingPassword = viewModel::getSavedPassword,
                                     hasSavedPortalCredentials = viewModel::hasSavedPortalCredentials,
@@ -681,8 +759,14 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                         onNavigateBack = { selectedContactForDetail = null },
                         onCallClick = { number -> openMakeCallsWith(number) },
                         onSipVideoCall = { number ->
-                            launchWithSipPermissions(needsVideo = true) {
-                                viewModel.placeSipCall(targetOverride = number, isVideo = true)
+                            if (isSipCallsLocked) {
+                                activePaywallFeature = ProFeature.SIP_CALLS
+                            } else if (isVideoCallsLocked) {
+                                activePaywallFeature = ProFeature.VIDEO_CALLS
+                            } else {
+                                launchWithSipPermissions(needsVideo = true) {
+                                    viewModel.placeSipCall(targetOverride = number, isVideo = true)
+                                }
                             }
                         },
                         onLoadToDialer = { number ->
@@ -714,16 +798,26 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                         }
                     },
                     onSelectSip = { account, isVideo ->
-                        launchWithSipPermissions(needsVideo = isVideo) {
-                            viewModel.placeSipCall(
-                                targetOverride = target,
-                                accountIdOverride = account.id,
-                                isVideo = isVideo
-                            )
+                        if (isSipCallsLocked) {
+                            activePaywallFeature = ProFeature.SIP_CALLS
+                        } else if (isVideo && isVideoCallsLocked) {
+                            activePaywallFeature = ProFeature.VIDEO_CALLS
+                        } else {
+                            launchWithSipPermissions(needsVideo = isVideo) {
+                                viewModel.placeSipCall(
+                                    targetOverride = target,
+                                    accountIdOverride = account.id,
+                                    isVideo = isVideo
+                                )
+                            }
                         }
                     },
                     onAddSipAccount = {
-                        navController.navigate(ROUTE_ACCOUNTS)
+                        if (isSipCallsLocked) {
+                            activePaywallFeature = ProFeature.SIP_CALLS
+                        } else {
+                            navController.navigate(ROUTE_ACCOUNTS)
+                        }
                     },
                     onDismiss = { pendingCallTarget = null }
                 )
@@ -780,7 +874,7 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
             }
 
             val hasOngoingCall = activeCall != null && activeCall?.state != CallState.ENDED
-            if (!hasOngoingCall) {
+            if (!hasOngoingCall && !showAdminFromPaywall) {
                 fun openUrlExternally(url: String) {
                     if (!url.startsWith("http://", ignoreCase = true) &&
                         !url.startsWith("https://", ignoreCase = true)
@@ -798,8 +892,14 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
 
                 val cfg = remoteConfig
                 val latestNotice = publishedNotices.firstOrNull { it.published }
+                val latestNoticeToken = latestNotice?.let { RemoteBannerPrefs.noticeToken(it) }
                 val announcementSig = if (cfg != null && cfg.announcementEnabled) {
                     "${cfg.announcementTitle}|${cfg.announcementBody}|${cfg.announcementUrl}"
+                } else {
+                    null
+                }
+                val maintenanceSig = if (cfg != null && cfg.maintenanceEnabled) {
+                    cfg.maintenanceMessage.ifBlank { "default" }
                 } else {
                     null
                 }
@@ -811,7 +911,10 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                 }
 
                 when {
-                    cfg != null && cfg.maintenanceEnabled && !dismissedMaintenance -> {
+                    cfg != null &&
+                        cfg.maintenanceEnabled &&
+                        maintenanceSig != null &&
+                        !RemoteBannerPrefs.isWithinCooldown(maintenanceSig, dismissedMaintenance, bannerClockMs) -> {
                         CenterRemoteModalBanner(
                             icon = Icons.Filled.Build,
                             badgeText = "Maintenance",
@@ -820,16 +923,28 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                                 "Pi Phone services are undergoing scheduled maintenance."
                             },
                             primaryLabel = "Continue",
-                            onPrimary = { dismissedMaintenance = true },
+                            onPrimary = {
+                                val now = System.currentTimeMillis()
+                                bannerClockMs = now
+                                dismissedMaintenance = RemoteBannerPrefs.markMaintenanceDismissed(
+                                    context,
+                                    maintenanceSig,
+                                    now
+                                )
+                            },
                             skipLabel = null,
-                            onSkip = null
+                            onSkip = null,
+                            showAdminButton = isAdminOrPublisher,
+                            onOpenAdmin = { showAdminFromPaywall = true }
                         )
                     }
 
                     cfg != null &&
                         updateSig != null &&
-                        (cfg.forceUpdate || dismissedUpdateSig != updateSig) -> {
+                        !isAdminOrPublisher &&
+                        (cfg.forceUpdate || !RemoteBannerPrefs.isWithinCooldown(updateSig, dismissedUpdate, bannerClockMs)) -> {
                         val hasLink = cfg.updateUrl.startsWith("http")
+                        val canSkip = !cfg.forceUpdate
                         CenterRemoteModalBanner(
                             icon = Icons.Filled.SystemUpdate,
                             badgeText = "v${cfg.latestVersionName}",
@@ -837,7 +952,7 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                                 "Pi Phone v${cfg.latestVersionName} Update Available"
                             },
                             body = cfg.updateMessage.ifBlank {
-                                "A new version of Pi Phone is ready to download and install."
+                                "A new version of Pi Phone is ready. Please update to continue using Pi Phone."
                             },
                             primaryLabel = if (hasLink) "Update Now" else null,
                             onPrimary = {
@@ -845,14 +960,28 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                                     openUrlExternally(cfg.updateUrl)
                                 }
                             },
-                            skipLabel = if (cfg.forceUpdate) null else "Skip",
-                            onSkip = if (cfg.forceUpdate) null else {
-                                { dismissedUpdateSig = updateSig }
-                            }
+                            skipLabel = if (canSkip) "Skip" else null,
+                            onSkip = if (canSkip) {
+                                {
+                                    val now = System.currentTimeMillis()
+                                    bannerClockMs = now
+                                    dismissedUpdate = RemoteBannerPrefs.markUpdateDismissed(
+                                        context,
+                                        updateSig,
+                                        now
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            showAdminButton = false,
+                            onOpenAdmin = { showAdminFromPaywall = true }
                         )
                     }
 
-                    latestNotice != null && dismissedNoticeId != latestNotice.id -> {
+                    latestNotice != null &&
+                        latestNoticeToken != null &&
+                        !RemoteBannerPrefs.isNoticeWithinCooldown(dismissedNoticesMap, latestNoticeToken, bannerClockMs) -> {
                         val hasLink = latestNotice.actionUrl.startsWith("http")
                         CenterRemoteModalBanner(
                             icon = Icons.Filled.NotificationsActive,
@@ -864,17 +993,33 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                                 if (hasLink) {
                                     openUrlExternally(latestNotice.actionUrl)
                                 }
-                                dismissedNoticeId = latestNotice.id
+                                val now = System.currentTimeMillis()
+                                bannerClockMs = now
+                                dismissedNoticesMap = RemoteBannerPrefs.markNoticeDismissed(
+                                    context,
+                                    latestNoticeToken,
+                                    now
+                                )
                             },
                             skipLabel = if (hasLink) "Skip" else "Close",
-                            onSkip = { dismissedNoticeId = latestNotice.id }
+                            onSkip = {
+                                val now = System.currentTimeMillis()
+                                bannerClockMs = now
+                                dismissedNoticesMap = RemoteBannerPrefs.markNoticeDismissed(
+                                    context,
+                                    latestNoticeToken,
+                                    now
+                                )
+                            },
+                            showAdminButton = isAdminOrPublisher,
+                            onOpenAdmin = { showAdminFromPaywall = true }
                         )
                     }
 
                     cfg != null &&
                         cfg.announcementEnabled &&
                         announcementSig != null &&
-                        dismissedAnnouncementSig != announcementSig &&
+                        !RemoteBannerPrefs.isWithinCooldown(announcementSig, dismissedAnnouncement, bannerClockMs) &&
                         (cfg.announcementTitle.isNotBlank() || cfg.announcementBody.isNotBlank()) -> {
                         val hasLink = cfg.announcementUrl.startsWith("http")
                         CenterRemoteModalBanner(
@@ -887,18 +1032,85 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                                 if (hasLink) {
                                     openUrlExternally(cfg.announcementUrl)
                                 }
-                                dismissedAnnouncementSig = announcementSig
+                                val now = System.currentTimeMillis()
+                                bannerClockMs = now
+                                dismissedAnnouncement = RemoteBannerPrefs.markAnnouncementDismissed(
+                                    context,
+                                    announcementSig,
+                                    now
+                                )
                             },
                             skipLabel = if (hasLink) "Skip" else "Close",
-                            onSkip = { dismissedAnnouncementSig = announcementSig }
+                            onSkip = {
+                                val now = System.currentTimeMillis()
+                                bannerClockMs = now
+                                dismissedAnnouncement = RemoteBannerPrefs.markAnnouncementDismissed(
+                                    context,
+                                    announcementSig,
+                                    now
+                                )
+                            },
+                            showAdminButton = isAdminOrPublisher,
+                            onOpenAdmin = { showAdminFromPaywall = true }
                         )
                     }
                 }
+            }
+
+            if (isFullAppLocked && !hasOngoingCall && !showAdminFromPaywall) {
+                ProPaywallDialog(
+                    feature = ProFeature.FULL_APP,
+                    config = remoteConfig,
+                    hasProAccess = hasProAccess,
+                    savedLicenseKey = savedProLicenseKey,
+                    deviceInstallId = deviceInstallId,
+                    dismissible = false,
+                    onActivateKey = viewModel::activateProLicense,
+                    onRemoveKey = viewModel::clearProLicense,
+                    onOpenAdmin = { showAdminFromPaywall = true },
+                    onDismiss = {}
+                )
+            } else {
+                val modalFeature = activePaywallFeature
+                if (modalFeature != null) {
+                    ProPaywallDialog(
+                        feature = modalFeature,
+                        config = remoteConfig,
+                        hasProAccess = hasProAccess,
+                        savedLicenseKey = savedProLicenseKey,
+                        deviceInstallId = deviceInstallId,
+                        dismissible = true,
+                        onActivateKey = viewModel::activateProLicense,
+                        onRemoveKey = viewModel::clearProLicense,
+                        onOpenAdmin = null,
+                        onDismiss = { activePaywallFeature = null }
+                    )
+                } else if (showProStatusDialog) {
+                    ProPaywallDialog(
+                        feature = ProFeature.FULL_APP,
+                        config = remoteConfig,
+                        hasProAccess = hasProAccess,
+                        savedLicenseKey = savedProLicenseKey,
+                        deviceInstallId = deviceInstallId,
+                        dismissible = true,
+                        onActivateKey = viewModel::activateProLicense,
+                        onRemoveKey = viewModel::clearProLicense,
+                        onOpenAdmin = null,
+                        onDismiss = { showProStatusDialog = false }
+                    )
+                }
+            }
+
+            if (showAdminFromPaywall) {
+                AdminPanelDialog(
+                    onDismiss = { showAdminFromPaywall = false }
+                )
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CenterRemoteModalBanner(
     icon: ImageVector,
@@ -908,8 +1120,13 @@ private fun CenterRemoteModalBanner(
     primaryLabel: String?,
     onPrimary: () -> Unit,
     skipLabel: String?,
-    onSkip: (() -> Unit)?
+    onSkip: (() -> Unit)?,
+    showAdminButton: Boolean = false,
+    onOpenAdmin: (() -> Unit)? = null
 ) {
+    var iconTapCount by remember { mutableIntStateOf(0) }
+    var lastIconTapMs by remember { mutableLongStateOf(0L) }
+
     Dialog(
         onDismissRequest = { onSkip?.invoke() },
         properties = DialogProperties(
@@ -939,7 +1156,34 @@ private fun CenterRemoteModalBanner(
                     modifier = Modifier
                         .size(58.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                        .then(
+                            if (onOpenAdmin != null) {
+                                Modifier.combinedClickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = {
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastIconTapMs > 1800L) {
+                                            iconTapCount = 1
+                                        } else {
+                                            iconTapCount++
+                                        }
+                                        lastIconTapMs = now
+                                        if (iconTapCount >= 5) {
+                                            iconTapCount = 0
+                                            onOpenAdmin()
+                                        }
+                                    },
+                                    onLongClick = {
+                                        iconTapCount = 0
+                                        onOpenAdmin()
+                                    }
+                                )
+                            } else {
+                                Modifier
+                            }
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -973,49 +1217,77 @@ private fun CenterRemoteModalBanner(
                 )
                 if (body.isNotBlank()) {
                     Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = body,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            text = body,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
 
-                Spacer(modifier = Modifier.height(20.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (onSkip != null && !skipLabel.isNullOrBlank()) {
-                        OutlinedButton(
-                            onClick = onSkip,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("center_banner_skip_button")
-                        ) {
-                            Text(skipLabel, maxLines = 1)
+                val hasSkipButton = onSkip != null && !skipLabel.isNullOrBlank()
+                val hasPrimaryButton = !primaryLabel.isNullOrBlank()
+                if (hasSkipButton || hasPrimaryButton) {
+                    Spacer(modifier = Modifier.height(20.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (hasSkipButton) {
+                            OutlinedButton(
+                                onClick = onSkip!!,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("center_banner_skip_button")
+                            ) {
+                                Text(skipLabel!!, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        if (hasPrimaryButton) {
+                            Button(
+                                onClick = onPrimary,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("center_banner_primary_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(primaryLabel!!, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
-                    if (!primaryLabel.isNullOrBlank()) {
-                        Button(
-                            onClick = onPrimary,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("center_banner_primary_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(primaryLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+                }
+
+                if (showAdminButton && onOpenAdmin != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    TextButton(
+                        onClick = onOpenAdmin,
+                        modifier = Modifier.testTag("center_banner_admin_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AdminPanelSettings,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Admin Console")
                     }
                 }
             }

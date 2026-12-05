@@ -26,7 +26,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
-const val ADMIN_EMAIL = "robiulislam86227@gmail.com"
+const val ADMIN_EMAIL = "mdrobiulislamy75@gmail.com"
 
 sealed interface AdminSignInOutcome {
     data object Success : AdminSignInOutcome
@@ -48,14 +48,18 @@ fun isAuthorizedAdmin(user: FirebaseUser?): Boolean {
     return user.isEmailVerified && email.equals(ADMIN_EMAIL, ignoreCase = true)
 }
 
+private fun getDefaultWebClientId(context: Context): String? {
+    val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+    if (resId == 0) return null
+    return runCatching { context.getString(resId) }.getOrNull()?.takeIf { it.isNotBlank() }
+}
+
 suspend fun attemptSilentAdminSignIn(
     context: Context,
     credentialManager: CredentialManager
 ): Boolean {
     if (Firebase.auth.currentUser != null) return true
-    val clientId = runCatching { context.getString(R.string.default_web_client_id) }.getOrNull()
-        ?.takeIf { it.isNotBlank() }
-        ?: return false
+    val clientId = getDefaultWebClientId(context) ?: return false
 
     val googleIdOption = GetGoogleIdOption.Builder()
         .setFilterByAuthorizedAccounts(true)
@@ -87,8 +91,7 @@ suspend fun signInAdminWithGoogle(
     context: Context,
     credentialManager: CredentialManager
 ): AdminSignInOutcome {
-    val clientId = runCatching { context.getString(R.string.default_web_client_id) }.getOrNull()
-        ?.takeIf { it.isNotBlank() }
+    val clientId = getDefaultWebClientId(context)
         ?: return AdminSignInOutcome.Error("Sign-in configuration missing.")
 
     val activity = context as? Activity

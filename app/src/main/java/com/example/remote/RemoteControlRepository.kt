@@ -244,7 +244,17 @@ class RemoteControlRepository(
         balanceCheckerVisible: Boolean,
         developerSectionVisible: Boolean,
         developerSectionTitle: String,
-        useCustomSocialLinks: Boolean
+        useCustomSocialLinks: Boolean,
+        paidModeEnabled: Boolean = false,
+        paidLockFullApp: Boolean = false,
+        paidLockSipCalls: Boolean = false,
+        paidLockVideoCalls: Boolean = true,
+        paidLockRecording: Boolean = true,
+        paidLockBalancePortal: Boolean = false,
+        paidTitle: String = RemoteAppConfig.DEFAULT_PAID_TITLE,
+        paidMessage: String = RemoteAppConfig.DEFAULT_PAID_MESSAGE,
+        paidPriceLabel: String = "",
+        paidContactUrl: String = ""
     ): Result<Unit> {
         val docPath = "$COLLECTION_APP_CONFIG/$DOC_GLOBAL_CONFIG"
         return try {
@@ -260,6 +270,10 @@ class RemoteControlRepository(
             val cleanMaintenanceMessage = maintenanceMessage.trim()
             val cleanPortalUrl = normalizeHttpUrl(portalUrl)
             val cleanDeveloperTitle = developerSectionTitle.trim().ifBlank { "Developer" }
+            val cleanPaidTitle = paidTitle.trim().ifBlank { RemoteAppConfig.DEFAULT_PAID_TITLE }
+            val cleanPaidMessage = paidMessage.trim().ifBlank { RemoteAppConfig.DEFAULT_PAID_MESSAGE }
+            val cleanPaidPriceLabel = paidPriceLabel.trim()
+            val cleanPaidContactUrl = normalizeHttpUrl(paidContactUrl)
 
             require(latestVersionCode in 1L..1_000_000L) { "Version code must be between 1 and 1,000,000." }
             require(cleanVerName.length in 1..32) { "Version name must be 1 to 32 characters." }
@@ -273,6 +287,10 @@ class RemoteControlRepository(
             require(cleanMaintenanceMessage.length <= 1000) { "Maintenance message must be 1000 characters or fewer." }
             validateHttpUrlOrEmpty(cleanPortalUrl, "Portal URL")
             require(cleanDeveloperTitle.length <= 60) { "Section title must be 60 characters or fewer." }
+            require(cleanPaidTitle.length <= 80) { "Paid title must be 80 characters or fewer." }
+            require(cleanPaidMessage.length <= 1000) { "Paid message must be 1000 characters or fewer." }
+            require(cleanPaidPriceLabel.length <= 40) { "Price label must be 40 characters or fewer." }
+            validateHttpUrlOrEmpty(cleanPaidContactUrl, "Payment / Contact URL")
 
             val payload = mapOf(
                 "latestVersionCode" to latestVersionCode,
@@ -293,6 +311,16 @@ class RemoteControlRepository(
                 "developerSectionVisible" to developerSectionVisible,
                 "developerSectionTitle" to cleanDeveloperTitle,
                 "useCustomSocialLinks" to useCustomSocialLinks,
+                "paidModeEnabled" to paidModeEnabled,
+                "paidLockFullApp" to paidLockFullApp,
+                "paidLockSipCalls" to paidLockSipCalls,
+                "paidLockVideoCalls" to paidLockVideoCalls,
+                "paidLockRecording" to paidLockRecording,
+                "paidLockBalancePortal" to paidLockBalancePortal,
+                "paidTitle" to cleanPaidTitle,
+                "paidMessage" to cleanPaidMessage,
+                "paidPriceLabel" to cleanPaidPriceLabel,
+                "paidContactUrl" to cleanPaidContactUrl,
                 "updatedByUid" to uid,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -328,7 +356,17 @@ class RemoteControlRepository(
             balanceCheckerVisible = config.balanceCheckerVisible,
             developerSectionVisible = config.developerSectionVisible,
             developerSectionTitle = config.developerSectionTitle,
-            useCustomSocialLinks = config.useCustomSocialLinks
+            useCustomSocialLinks = config.useCustomSocialLinks,
+            paidModeEnabled = config.paidModeEnabled,
+            paidLockFullApp = config.paidLockFullApp,
+            paidLockSipCalls = config.paidLockSipCalls,
+            paidLockVideoCalls = config.paidLockVideoCalls,
+            paidLockRecording = config.paidLockRecording,
+            paidLockBalancePortal = config.paidLockBalancePortal,
+            paidTitle = config.paidTitle,
+            paidMessage = config.paidMessage,
+            paidPriceLabel = config.paidPriceLabel,
+            paidContactUrl = config.paidContactUrl
         )
 
     suspend fun publishNotice(
@@ -797,12 +835,220 @@ class RemoteControlRepository(
         }
     }
 
+    fun observeAllLicensesForAdmin(): Flow<List<ProLicense>> = flow {
+        val uid = auth.currentUser?.uid
+        if (uid.isNullOrBlank()) {
+            emitAll(emptyFlow())
+            return@flow
+        }
+        emitAll(
+            db.collection(COLLECTION_PRO_LICENSES)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        ProLicense::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    if (auth.currentUser?.uid == uid) {
+                        handleFirestoreError(
+                            firestoreError ?: error,
+                            OperationType.LIST,
+                            COLLECTION_PRO_LICENSES
+                        )
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeLicenseByKey(rawKey: String): Flow<ProLicense?> {
+        val cleanKey = rawKey.trim().uppercase()
+        if (!LICENSE_KEY_REGEX.matches(cleanKey)) {
+            return emptyFlow()
+        }
+        return db.collection(COLLECTION_PRO_LICENSES)
+            .document(cleanKey)
+            .snapshots()
+            .map { snapshot ->
+                if (snapshot.exists()) {
+                    snapshot.toObject(
+                        ProLicense::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                } else {
+                    null
+                }
+            }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                handleFirestoreError(firestoreError ?: error, OperationType.GET, "$COLLECTION_PRO_LICENSES/$cleanKey")
+                throw error
+            }
+    }
+
+    suspend fun createLicense(rawKey: String, label: String): Result<String> {
+        val cleanKey = rawKey.trim().uppercase()
+        val docPath = "$COLLECTION_PRO_LICENSES/$cleanKey"
+        return try {
+            val uid = requireAdminUid()
+            require(LICENSE_KEY_REGEX.matches(cleanKey)) {
+                "License key must be 6-64 characters using A-Z, 0-9, '-' or '_'."
+            }
+            val cleanLabel = label.trim()
+            require(cleanLabel.length <= 80) { "Customer label must be 80 characters or fewer." }
+
+            val existingSnap = db.collection(COLLECTION_PRO_LICENSES).document(cleanKey).get().await()
+            require(!existingSnap.exists()) { "License key '$cleanKey' already exists." }
+
+            db.collection(COLLECTION_PRO_LICENSES)
+                .document(cleanKey)
+                .set(
+                    mapOf(
+                        "label" to cleanLabel,
+                        "active" to true,
+                        "boundDeviceId" to "",
+                        "authorUid" to uid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            Result.success(cleanKey)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setLicenseActive(licenseKey: String, active: Boolean): Result<Unit> {
+        val cleanKey = licenseKey.trim().uppercase()
+        val docPath = "$COLLECTION_PRO_LICENSES/$cleanKey"
+        return try {
+            requireAdminUid()
+            require(LICENSE_KEY_REGEX.matches(cleanKey)) { "Invalid license key." }
+            db.collection(COLLECTION_PRO_LICENSES)
+                .document(cleanKey)
+                .update(
+                    mapOf(
+                        "active" to active,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resetLicenseDeviceBinding(licenseKey: String): Result<Unit> {
+        val cleanKey = licenseKey.trim().uppercase()
+        val docPath = "$COLLECTION_PRO_LICENSES/$cleanKey"
+        return try {
+            requireAdminUid()
+            require(LICENSE_KEY_REGEX.matches(cleanKey)) { "Invalid license key." }
+            db.collection(COLLECTION_PRO_LICENSES)
+                .document(cleanKey)
+                .update(
+                    mapOf(
+                        "boundDeviceId" to "",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteLicense(licenseKey: String): Result<Unit> {
+        val cleanKey = licenseKey.trim().uppercase()
+        val docPath = "$COLLECTION_PRO_LICENSES/$cleanKey"
+        return try {
+            requireAdminUid()
+            require(LICENSE_KEY_REGEX.matches(cleanKey)) { "Invalid license key." }
+            db.collection(COLLECTION_PRO_LICENSES)
+                .document(cleanKey)
+                .delete()
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun claimAndVerifyLicense(rawKey: String, deviceId: String): Result<ProLicense> {
+        val cleanKey = rawKey.trim().uppercase()
+        val cleanDevice = deviceId.trim()
+        val docPath = "$COLLECTION_PRO_LICENSES/$cleanKey"
+        return try {
+            require(LICENSE_KEY_REGEX.matches(cleanKey)) {
+                "Invalid license key format. Expected 6-64 letters, numbers, or '-'."
+            }
+            require(cleanDevice.length in 8..128) { "Device identifier unavailable." }
+
+            val docRef = db.collection(COLLECTION_PRO_LICENSES).document(cleanKey)
+            val snap = docRef.get().await()
+            require(snap.exists()) { "License key not found. Please check and try again." }
+
+            val license = snap.toObject(
+                ProLicense::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ) ?: error("Unable to read license details.")
+
+            require(license.active) { "This license key is currently paused or revoked." }
+
+            if (license.boundDeviceId.isBlank()) {
+                docRef.update(
+                    mapOf(
+                        "boundDeviceId" to cleanDevice,
+                        "claimedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                Result.success(license.copy(boundDeviceId = cleanDevice))
+            } else if (license.boundDeviceId == cleanDevice) {
+                Result.success(license)
+            } else {
+                Result.failure(IllegalStateException("This license key is already activated on another device."))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     companion object {
         const val COLLECTION_APP_CONFIG = "app_config"
         const val DOC_GLOBAL_CONFIG = "global"
+        const val COLLECTION_PRO_LICENSES = "pro_licenses"
         const val COLLECTION_BROADCAST_NOTICES = "broadcast_notices"
         const val COLLECTION_SOCIAL_LINKS = "social_links"
         const val COLLECTION_APP_UPDATES = "app_updates"
+
+        val LICENSE_KEY_REGEX = Regex("^[A-Za-z0-9_\\-]{6,64}$")
 
         val ALLOWED_PLATFORMS = setOf(
             "facebook", "whatsapp", "telegram", "youtube", "instagram", "tiktok", "website", "custom"

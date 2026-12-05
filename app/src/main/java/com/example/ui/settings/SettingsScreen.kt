@@ -2,10 +2,8 @@ package com.example.ui.settings
 
 import android.content.Intent
 import android.net.Uri
-import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -24,26 +22,20 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.foundation.background
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Router
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -69,18 +61,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.BuildConfig
-import com.example.R
 import com.example.audio.CallRecordingStorage
 import com.example.core.model.AccountRuntimeState
 import com.example.core.model.RecordingItem
@@ -94,6 +83,7 @@ import com.example.remote.RemoteControlRepository
 import com.example.remote.SocialLinkItem
 import com.example.ui.admin.AdminPanelDialog
 import com.example.ui.components.RegistrationStatusPill
+import com.example.ui.components.SocialPlatformAvatar
 import com.example.ui.components.formatCallTimestamp
 import com.example.ui.theme.EmeraldCall
 import com.example.ui.theme.JetBrainsMono
@@ -115,6 +105,11 @@ fun SettingsScreen(
     isKeystoreReady: Boolean,
     remoteConfig: RemoteAppConfig? = null,
     socialLinks: List<SocialLinkItem> = emptyList(),
+    hasProAccess: Boolean = false,
+    savedProLicenseKey: String = "",
+    isRecordingLocked: Boolean = false,
+    onOpenProDialog: () -> Unit = {},
+    onRecordingLocked: () -> Unit = {},
     onNavigateBack: () -> Unit,
     onOpenAccounts: () -> Unit,
     onUpdateSettings: ((SoftphoneSettings) -> SoftphoneSettings) -> Unit,
@@ -279,6 +274,58 @@ fun SettingsScreen(
                     }
                 }
 
+                if (remoteConfig?.paidModeEnabled == true) {
+                    LiquidGlassCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_pro_status_card"),
+                        accentOverlay = if (hasProAccess) {
+                            EmeraldCall.copy(alpha = if (LocalIsDarkTheme.current) 0.18f else 0.08f)
+                        } else {
+                            MaterialTheme.colorScheme.primary.copy(
+                                alpha = if (LocalIsDarkTheme.current) 0.18f else 0.08f
+                            )
+                        },
+                        onClick = onOpenProDialog
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (hasProAccess) Icons.Filled.Verified else Icons.Filled.Lock,
+                                contentDescription = null,
+                                tint = if (hasProAccess) EmeraldCall else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(26.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (hasProAccess) "Pi Phone Pro Active" else "Pi Phone Pro",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = when {
+                                        hasProAccess && savedProLicenseKey.isNotBlank() -> "Key: $savedProLicenseKey"
+                                        hasProAccess -> "Unlocked (Admin Access)"
+                                        else -> "Tap to enter Pro license key or unlock features"
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (hasProAccess) EmeraldCall else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = "Manage Pi Phone Pro License",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
                 // Appearance
                 SettingsSectionCard(title = "Appearance") {
                     Text(
@@ -336,23 +383,46 @@ fun SettingsScreen(
                 SettingsSectionCard(title = "Call Recording") {
                     SettingsSwitchRow(
                         title = "Auto-Record Calls",
-                        subtitle = "Auto-saves to ${CallRecordingStorage.publicFolderDisplayLabel()}",
+                        subtitle = if (isRecordingLocked) {
+                            "Pi Phone Pro required for call recording"
+                        } else {
+                            "Auto-saves to ${CallRecordingStorage.publicFolderDisplayLabel()}"
+                        },
                         checked = settings.recordingEnabled,
-                        onCheckedChange = { v -> onUpdateSettings { it.copy(recordingEnabled = v) } }
+                        onCheckedChange = { v ->
+                            if (v && isRecordingLocked) {
+                                onRecordingLocked()
+                            } else {
+                                onUpdateSettings { it.copy(recordingEnabled = v) }
+                            }
+                        }
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     OutlinedButton(
                         onClick = {
-                            onRefreshRecordings()
-                            showRecordingsDialog = true
+                            if (isRecordingLocked) {
+                                onRecordingLocked()
+                            } else {
+                                onRefreshRecordings()
+                                showRecordingsDialog = true
+                            }
                         },
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("open_recordings_button")
                     ) {
-                        Icon(Icons.Filled.GraphicEq, contentDescription = null)
+                        Icon(
+                            if (isRecordingLocked) Icons.Filled.Lock else Icons.Filled.GraphicEq,
+                            contentDescription = null
+                        )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Recordings (${recordings.size})")
+                        Text(
+                            if (isRecordingLocked) {
+                                "Recordings (${recordings.size}) • Pro"
+                            } else {
+                                "Recordings (${recordings.size})"
+                            }
+                        )
                     }
                 }
 
@@ -577,52 +647,12 @@ private fun DynamicSocialLinkRow(
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        when (item.platform.lowercase()) {
-            "facebook" -> {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_dev_facebook),
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                )
-            }
-            "whatsapp" -> {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_dev_whatsapp),
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                )
-            }
-            else -> {
-                val iconVec = when (item.platform.lowercase()) {
-                    "telegram" -> Icons.Filled.Send
-                    "youtube" -> Icons.Filled.PlayCircle
-                    "instagram" -> Icons.Filled.PhotoCamera
-                    "tiktok" -> Icons.Filled.VideoLibrary
-                    "website" -> Icons.Filled.Language
-                    else -> Icons.Filled.Link
-                }
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = iconVec,
-                        contentDescription = item.title,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-        }
+        SocialPlatformAvatar(
+            platform = item.platform,
+            title = item.title,
+            url = item.url,
+            size = 38.dp
+        )
         Spacer(modifier = Modifier.width(12.dp))
         Text(
             text = item.title,

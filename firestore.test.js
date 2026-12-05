@@ -17,14 +17,14 @@ const emulatorPort = parseInt(emulatorPortStr, 10);
 
 function adminContext() {
   return testEnv.authenticatedContext(ADMIN_UID, {
-    email: "robiulislam86227@gmail.com",
+    email: "mdrobiulislamy75@gmail.com",
     email_verified: true,
   });
 }
 
 function unverifiedAdminSpoofContext() {
   return testEnv.authenticatedContext(SPOOF_ADMIN_UID, {
-    email: "robiulislam86227@gmail.com",
+    email: "mdrobiulislamy75@gmail.com",
     email_verified: false,
   });
 }
@@ -56,6 +56,16 @@ function fullConfigPayload(past) {
     developerSectionVisible: true,
     developerSectionTitle: "Developer",
     useCustomSocialLinks: false,
+    paidModeEnabled: false,
+    paidLockFullApp: false,
+    paidLockSipCalls: false,
+    paidLockVideoCalls: true,
+    paidLockRecording: true,
+    paidLockBalancePortal: false,
+    paidTitle: "Pi Phone Pro",
+    paidMessage: "Paid mode is active. Enter your Pro license key or contact the administrator to unlock this feature.",
+    paidPriceLabel: "BDT 200 / Lifetime",
+    paidContactUrl: "https://robiulislam.pro.bd/",
     updatedByUid: ADMIN_UID,
     updatedAt: past,
   };
@@ -353,4 +363,114 @@ test("App updates history: Admin CRUD, pause/activate, delete, and client active
     })
   );
   await assertSucceeds(adminDb.collection("app_updates").doc("upd_v3_paused").delete());
+});
+
+test("Paid Mode config toggle and invalid paidContactUrl validation", async () => {
+  const adminDb = adminContext().firestore();
+  const regularDb = regularUserContext().firestore();
+  const past = new Date(Date.now() - 3000);
+
+  await assertSucceeds(
+    adminDb.collection("app_config").doc("global").set(fullConfigPayload(past))
+  );
+
+  // Admin can toggle Paid Mode ON and customize paywall fields
+  await assertSucceeds(
+    adminDb.collection("app_config").doc("global").update({
+      paidModeEnabled: true,
+      paidLockFullApp: true,
+      paidPriceLabel: "BDT 300",
+      updatedByUid: ADMIN_UID,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Non-admin cannot turn Paid Mode OFF
+  await assertFails(
+    regularDb.collection("app_config").doc("global").update({
+      paidModeEnabled: false,
+      updatedByUid: REGULAR_UID,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Invalid javascript: scheme in paidContactUrl is rejected
+  await assertFails(
+    adminDb.collection("app_config").doc("global").update({
+      paidContactUrl: "javascript:alert(1)",
+      updatedByUid: ADMIN_UID,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+});
+
+test("Pro licenses: Admin CRUD, client get, one-time device claim, and anti-tamper rules", async () => {
+  const adminDb = adminContext().firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const regularDb = regularUserContext().firestore();
+  const created = new Date(Date.now() - 4000);
+
+  // Too-short license ID (<6 chars) fails
+  await assertFails(
+    adminDb.collection("pro_licenses").doc("SHORT").set({
+      label: "Bad Key",
+      active: true,
+      boundDeviceId: "",
+      authorUid: ADMIN_UID,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Admin creates valid Pro license key
+  await assertSucceeds(
+    adminDb.collection("pro_licenses").doc("PIPRO-ABCD-1234").set({
+      label: "Rahim VIP",
+      active: true,
+      boundDeviceId: "",
+      authorUid: ADMIN_UID,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Unauthenticated client cannot list all licenses, only get exact key
+  await assertFails(unauthDb.collection("pro_licenses").get());
+  await assertSucceeds(unauthDb.collection("pro_licenses").doc("PIPRO-ABCD-1234").get());
+
+  // Unauthenticated client cannot tamper with active/label/authorUid
+  await assertFails(
+    unauthDb.collection("pro_licenses").doc("PIPRO-ABCD-1234").update({
+      active: false,
+      boundDeviceId: "device_12345678",
+      claimedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Client claims unclaimed active key once for its deviceId
+  await assertSucceeds(
+    unauthDb.collection("pro_licenses").doc("PIPRO-ABCD-1234").update({
+      boundDeviceId: "device_12345678",
+      claimedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Second device cannot steal/re-claim already bound key
+  await assertFails(
+    regularDb.collection("pro_licenses").doc("PIPRO-ABCD-1234").update({
+      boundDeviceId: "other_device_9999",
+      claimedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Admin can list, pause, unbind, and delete licenses
+  await assertSucceeds(adminDb.collection("pro_licenses").get());
+  await assertSucceeds(
+    adminDb.collection("pro_licenses").doc("PIPRO-ABCD-1234").update({
+      active: false,
+      boundDeviceId: "",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertSucceeds(adminDb.collection("pro_licenses").doc("PIPRO-ABCD-1234").delete());
 });

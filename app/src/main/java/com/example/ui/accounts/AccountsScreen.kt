@@ -112,6 +112,10 @@ fun AccountsScreen(
     defaultStunServer: String,
     remotePortalUrl: String = DEFAULT_AMARIP_PORTAL_URL,
     balanceCheckerVisible: Boolean = true,
+    isSipCallsLocked: Boolean = false,
+    isPortalLocked: Boolean = false,
+    onSipCallsLocked: () -> Unit = {},
+    onPortalLocked: () -> Unit = {},
     diagnosticLogs: List<SipDiagnosticLog> = emptyList(),
     loadExistingPassword: (Long) -> String = { "" },
     hasSavedPortalCredentials: (String) -> Boolean = { false },
@@ -171,15 +175,22 @@ fun AccountsScreen(
         floatingActionButton = {
             FloatingActionButton(
                 onClick = {
-                    editingAccount = null
-                    showEditor = true
+                    if (isSipCallsLocked) {
+                        onSipCallsLocked()
+                    } else {
+                        editingAccount = null
+                        showEditor = true
+                    }
                 },
                 shape = CircleShape,
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = Color.White,
                 modifier = Modifier.testTag("accounts_add_fab")
             ) {
-                Icon(Icons.Filled.Add, contentDescription = "Add SIP Account")
+                Icon(
+                    if (isSipCallsLocked) Icons.Filled.Lock else Icons.Filled.Add,
+                    contentDescription = if (isSipCallsLocked) "Unlock SIP Accounts" else "Add SIP Account"
+                )
             }
         }
     ) { innerPadding ->
@@ -221,15 +232,19 @@ fun AccountsScreen(
                         LiquidGlassCircleButton(
                             size = 44.dp,
                             onClick = {
-                                portalBalanceAccount = accounts.firstOrNull { it.isDefaultOutgoing } ?: accounts.firstOrNull()
-                                showPortalDialog = true
+                                if (isPortalLocked) {
+                                    onPortalLocked()
+                                } else {
+                                    portalBalanceAccount = accounts.firstOrNull { it.isDefaultOutgoing } ?: accounts.firstOrNull()
+                                    showPortalDialog = true
+                                }
                             },
                             modifier = Modifier.testTag("accounts_portal_button")
                         ) {
                             Icon(
-                                Icons.Filled.AccountBalanceWallet,
+                                if (isPortalLocked) Icons.Filled.Lock else Icons.Filled.AccountBalanceWallet,
                                 contentDescription = "Open Balance Web Portal",
-                                tint = EmeraldCall,
+                                tint = if (isPortalLocked) MaterialTheme.colorScheme.primary else EmeraldCall,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -258,13 +273,21 @@ fun AccountsScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         EmptyStatePanel(
-                            icon = Icons.Filled.Router,
-                            title = "No SIP Accounts Configured",
-                            subtitle = "Add your third-party SIP provider (Asterisk, FreePBX, AmarIP, Linphone, Twilio, or custom PBX) using UDP, TCP, or TLS.",
-                            actionLabel = "Add SIP Account",
+                            icon = if (isSipCallsLocked) Icons.Filled.Lock else Icons.Filled.Router,
+                            title = if (isSipCallsLocked) "SIP Accounts Locked (Pro)" else "No SIP Accounts Configured",
+                            subtitle = if (isSipCallsLocked) {
+                                "Activate Pi Phone Pro to configure SIP accounts and place VoIP calls."
+                            } else {
+                                "Add your third-party SIP provider (Asterisk, FreePBX, AmarIP, Linphone, Twilio, or custom PBX) using UDP, TCP, or TLS."
+                            },
+                            actionLabel = if (isSipCallsLocked) "Unlock Pro" else "Add SIP Account",
                             onAction = {
-                                editingAccount = null
-                                showEditor = true
+                                if (isSipCallsLocked) {
+                                    onSipCallsLocked()
+                                } else {
+                                    editingAccount = null
+                                    showEditor = true
+                                }
                             },
                             modifier = Modifier.testTag("accounts_empty_add_button")
                         )
@@ -275,8 +298,12 @@ fun AccountsScreen(
                                     .testTag("accounts_empty_portal_card"),
                                 shape = RoundedCornerShape(22.dp),
                                 onClick = {
-                                    portalBalanceAccount = null
-                                    showPortalDialog = true
+                                    if (isPortalLocked) {
+                                        onPortalLocked()
+                                    } else {
+                                        portalBalanceAccount = null
+                                        showPortalDialog = true
+                                    }
                                 }
                             ) {
                                 Row(
@@ -286,32 +313,40 @@ fun AccountsScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Filled.AccountBalanceWallet,
+                                        imageVector = if (isPortalLocked) Icons.Filled.Lock else Icons.Filled.AccountBalanceWallet,
                                         contentDescription = "Balance Web Portal",
-                                        tint = EmeraldCall,
+                                        tint = if (isPortalLocked) MaterialTheme.colorScheme.primary else EmeraldCall,
                                         modifier = Modifier.size(24.dp)
                                     )
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "Balance Portal",
+                                            text = if (isPortalLocked) "Balance Portal • Pro" else "Balance Portal",
                                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                                         )
                                         Text(
-                                            text = "Check & auto-sync account balance",
+                                            text = if (isPortalLocked) {
+                                                "Activate Pro to open Balance Portal"
+                                            } else {
+                                                "Check & auto-sync account balance"
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = EmeraldCall,
+                                            color = if (isPortalLocked) MaterialTheme.colorScheme.onSurfaceVariant else EmeraldCall,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                     OutlinedButton(
                                         onClick = {
-                                            portalBalanceAccount = null
-                                            showPortalDialog = true
+                                            if (isPortalLocked) {
+                                                onPortalLocked()
+                                            } else {
+                                                portalBalanceAccount = null
+                                                showPortalDialog = true
+                                            }
                                         }
                                     ) {
-                                        Text("Open")
+                                        Text(if (isPortalLocked) "Unlock" else "Open")
                                     }
                                 }
                             }
@@ -408,6 +443,8 @@ fun AccountsScreen(
                                             .clickable {
                                                 if (hasApiUrl) {
                                                     onFetchBalance(account)
+                                                } else if (isPortalLocked) {
+                                                    onPortalLocked()
                                                 } else {
                                                     portalBalanceAccount = account
                                                     showPortalDialog = true
@@ -466,19 +503,23 @@ fun AccountsScreen(
                                             if (balanceCheckerVisible) {
                                                 OutlinedButton(
                                                     onClick = {
-                                                        portalBalanceAccount = account
-                                                        showPortalDialog = true
+                                                        if (isPortalLocked) {
+                                                            onPortalLocked()
+                                                        } else {
+                                                            portalBalanceAccount = account
+                                                            showPortalDialog = true
+                                                        }
                                                     },
                                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                                     modifier = Modifier.testTag("account_open_portal_${account.id}")
                                                 ) {
                                                     Icon(
-                                                        imageVector = Icons.Filled.Language,
+                                                        imageVector = if (isPortalLocked) Icons.Filled.Lock else Icons.Filled.Language,
                                                         contentDescription = null,
                                                         modifier = Modifier.size(15.dp)
                                                     )
                                                     Spacer(modifier = Modifier.width(4.dp))
-                                                    Text("Portal")
+                                                    Text(if (isPortalLocked) "Pro" else "Portal")
                                                 }
                                             }
                                         }

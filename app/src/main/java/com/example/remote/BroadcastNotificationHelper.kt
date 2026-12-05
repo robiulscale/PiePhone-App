@@ -14,6 +14,8 @@ import androidx.core.content.ContextCompat
 import com.example.BuildConfig
 import com.example.MainActivity
 import com.example.R
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 
 object BroadcastNotificationHelper {
 
@@ -65,10 +67,21 @@ object BroadcastNotificationHelper {
     fun notifyConfigUpdatesIfNeeded(context: Context, config: RemoteAppConfig) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-        // 1. Version update notification if newer version published
+        val isAdminOrPublisher = RemoteBannerPrefs.isPublisherDevice(context) ||
+            runCatching { isAuthorizedAdmin(Firebase.auth.currentUser) }.getOrDefault(false)
+
+        // 1. Version update notification if newer version published (skip on Admin/publisher phone)
         val currentVersionCode = BuildConfig.VERSION_CODE.toLong()
         val lastNotifiedVersion = prefs.getLong(KEY_LAST_NOTIFIED_VERSION, currentVersionCode)
-        if (config.latestVersionCode > currentVersionCode && config.latestVersionCode > lastNotifiedVersion) {
+        if (config.latestVersionCode <= currentVersionCode || isAdminOrPublisher) {
+            runCatching {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.cancel(8001)
+            }
+            if (currentVersionCode > lastNotifiedVersion) {
+                prefs.edit().putLong(KEY_LAST_NOTIFIED_VERSION, currentVersionCode).apply()
+            }
+        } else if (config.latestVersionCode > lastNotifiedVersion) {
             val title = config.updateTitle.ifBlank {
                 "Pi Phone v${config.latestVersionName} Available"
             }
