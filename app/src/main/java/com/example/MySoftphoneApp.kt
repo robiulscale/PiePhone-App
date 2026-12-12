@@ -11,6 +11,7 @@ import com.example.data.repositories.SoftphoneRepository
 import com.example.push.PushGatewayClient
 import com.example.remote.BroadcastNotificationHelper
 import com.example.remote.RemoteControlRepository
+import com.example.remote.resolveFirestoreDatabaseId
 import com.example.sip.KotlinSipEngine
 import com.example.sip.SipEngine
 import com.example.telecom.MissedCallNotificationHelper
@@ -87,7 +88,7 @@ class MySoftphoneApp : Application() {
             if (FirebaseApp.getApps(this).isEmpty()) {
                 FirebaseApp.initializeApp(this)
             }
-            val databaseId = getString(R.string.firestore_database_id)
+            val databaseId = resolveFirestoreDatabaseId(this) ?: return
             val db = FirebaseFirestore.getInstance(databaseId)
             RemoteControlRepository(db)
         }.getOrNull() ?: return

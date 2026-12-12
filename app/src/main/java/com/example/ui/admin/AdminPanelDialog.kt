@@ -83,7 +83,6 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.BuildConfig
 import com.example.R
-import com.example.remote.ADMIN_EMAIL
 import com.example.remote.AdminPanelViewModel
 import com.example.remote.AdminSignInOutcome
 import com.example.remote.AppUpdateRelease
@@ -95,7 +94,10 @@ import com.example.remote.RemoteUiState
 import com.example.remote.SocialLinkItem
 import com.example.remote.attemptSilentAdminSignIn
 import com.example.remote.authStateFlow
+import com.example.remote.checkServerAdminAccess
+import com.example.remote.hasConfiguredAdminEmail
 import com.example.remote.isAuthorizedAdmin
+import com.example.remote.resolveFirestoreDatabaseId
 import com.example.remote.signInAdminWithGoogle
 import com.example.remote.signOutAdmin
 import com.example.ui.components.SOCIAL_PLATFORM_OPTIONS
@@ -108,8 +110,10 @@ import com.example.ui.theme.EmeraldCall
 import com.example.ui.theme.glassBorderBrush
 import com.example.ui.theme.glassContainerColor
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 @Composable
@@ -120,15 +124,42 @@ fun AdminPanelDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
-    val auth = remember { Firebase.auth }
-    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val auth = remember(context) {
+        runCatching {
+            if (FirebaseApp.getApps(context).isEmpty()) {
+                FirebaseApp.initializeApp(context)
+            }
+            if (FirebaseApp.getApps(context).isNotEmpty()) Firebase.auth else null
+        }.getOrNull()
+    }
+    val databaseId = remember(context) { resolveFirestoreDatabaseId(context) }
+    val currentUser by remember(auth) {
+        auth?.authStateFlow() ?: flowOf(null)
+    }.collectAsStateWithLifecycle(initialValue = auth?.currentUser)
 
     var isSigningIn by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
+    var serverAdminCheckedUid by remember { mutableStateOf<String?>(null) }
+    var serverAdminAllowed by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        if (auth.currentUser == null) {
+    LaunchedEffect(auth) {
+        if (auth != null && auth.currentUser == null) {
             attemptSilentAdminSignIn(context, credentialManager)
+        }
+    }
+
+    LaunchedEffect(currentUser?.uid, databaseId) {
+        val u = currentUser
+        if (u == null) {
+            serverAdminCheckedUid = null
+            serverAdminAllowed = false
+        } else if (hasConfiguredAdminEmail()) {
+            serverAdminAllowed = isAuthorizedAdmin(u)
+            serverAdminCheckedUid = u.uid
+        } else {
+            serverAdminCheckedUid = null
+            serverAdminAllowed = checkServerAdminAccess(context, u)
+            serverAdminCheckedUid = u.uid
         }
     }
 
@@ -179,7 +210,31 @@ fun AdminPanelDialog(
                 HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
 
                 val user = currentUser
+                val adminVerifyPending = user != null && serverAdminCheckedUid != user.uid
+                val adminVerified = user != null && serverAdminCheckedUid == user.uid && serverAdminAllowed
                 when {
+                    auth == null || databaseId == null -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "Backend Not Configured",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                                )
+                                Text(
+                                    text = "Configure Firebase (google-services.json and FIRESTORE_DATABASE_ID) in your build environment to enable Admin Console.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
                     user == null -> {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Column(
@@ -245,7 +300,23 @@ fun AdminPanelDialog(
                         }
                     }
 
-                    !isAuthorizedAdmin(user) -> {
+                    adminVerifyPending -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                CircularProgressIndicator()
+                                Text(
+                                    text = "Verifying administrator access...",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    !adminVerified -> {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Column(
                                 modifier = Modifier
@@ -260,7 +331,7 @@ fun AdminPanelDialog(
                                     color = CoralDanger
                                 )
                                 Text(
-                                    text = "Signed in as ${user.email ?: "unknown"}. Only $ADMIN_EMAIL has admin access.",
+                                    text = "Signed in as ${user.email ?: "unknown"}. This Google account does not have administrator access.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -280,10 +351,6 @@ fun AdminPanelDialog(
                                 key = user.uid,
                                 factory = viewModelFactory {
                                     initializer {
-                                        val app = checkNotNull(this[APPLICATION_KEY]) {
-                                            "APPLICATION_KEY missing"
-                                        }
-                                        val databaseId = app.getString(R.string.firestore_database_id)
                                         val db = FirebaseFirestore.getInstance(databaseId)
                                         AdminPanelViewModel(
                                             repository = RemoteControlRepository(db),

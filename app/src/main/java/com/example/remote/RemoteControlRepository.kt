@@ -26,7 +26,8 @@ class RemoteControlRepository(
 ) {
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
+            resolveFirestoreDatabaseId(context.applicationContext)
+                ?: error("Firestore database ID is not configured.")
         )
     )
 
@@ -1054,23 +1055,6 @@ class RemoteControlRepository(
             "facebook", "whatsapp", "telegram", "youtube", "instagram", "tiktok", "website", "custom"
         )
 
-        val DEFAULT_SOCIAL_LINKS = listOf(
-            SocialLinkItem(
-                id = "default_fb",
-                title = "Facebook",
-                url = "https://www.facebook.com/robiul.scale",
-                platform = "facebook",
-                enabled = true,
-                sortOrder = 0L
-            ),
-            SocialLinkItem(
-                id = "default_wa",
-                title = "WhatsApp",
-                url = "http://wa.me/@robiul.scale",
-                platform = "whatsapp",
-                enabled = true,
-                sortOrder = 1L
-            )
-        )
+        val DEFAULT_SOCIAL_LINKS: List<SocialLinkItem> = emptyList()
     }
 }

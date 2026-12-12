@@ -8,16 +8,18 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
-import com.example.R
+import com.example.BuildConfig
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.awaitClose
@@ -25,8 +27,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
-
-const val ADMIN_EMAIL = "mdrobiulislamy75@gmail.com"
 
 sealed interface AdminSignInOutcome {
     data object Success : AdminSignInOutcome
@@ -42,10 +42,54 @@ fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     awaitClose { removeAuthStateListener(listener) }
 }
 
+private fun cleanConfiguredValue(raw: String): String {
+    val trimmed = raw.trim().trim('"')
+    return if (trimmed.equals("your_admin_email_here", ignoreCase = true) ||
+        trimmed.equals("your_firestore_database_id_here", ignoreCase = true)
+    ) {
+        ""
+    } else {
+        trimmed
+    }
+}
+
+fun resolveFirestoreDatabaseId(context: Context): String? {
+    val envId = cleanConfiguredValue(BuildConfig.FIRESTORE_DATABASE_ID)
+    if (envId.isNotBlank()) return envId
+    val resId = context.resources.getIdentifier("firestore_database_id", "string", context.packageName)
+    if (resId == 0) return null
+    return runCatching { context.getString(resId).trim() }.getOrNull()?.takeIf { it.isNotBlank() }
+}
+
+fun hasConfiguredAdminEmail(): Boolean = cleanConfiguredValue(BuildConfig.ADMIN_EMAIL).isNotBlank()
+
 fun isAuthorizedAdmin(user: FirebaseUser?): Boolean {
-    if (user == null) return false
-    val email = user.email?.trim().orEmpty()
-    return user.isEmailVerified && email.equals(ADMIN_EMAIL, ignoreCase = true)
+    if (user == null || !user.isEmailVerified) return false
+    val configuredEmail = cleanConfiguredValue(BuildConfig.ADMIN_EMAIL)
+    if (configuredEmail.isBlank()) return false
+    return user.email?.trim().equals(configuredEmail, ignoreCase = true)
+}
+
+suspend fun checkServerAdminAccess(context: Context, user: FirebaseUser?): Boolean {
+    if (user == null || !user.isEmailVerified) return false
+    val configuredEmail = cleanConfiguredValue(BuildConfig.ADMIN_EMAIL)
+    if (configuredEmail.isNotBlank()) {
+        return user.email?.trim().equals(configuredEmail, ignoreCase = true)
+    }
+    if (FirebaseApp.getApps(context).isEmpty()) return false
+    val dbId = resolveFirestoreDatabaseId(context) ?: return false
+    return try {
+        FirebaseFirestore.getInstance(dbId)
+            .collection(RemoteControlRepository.COLLECTION_APP_CONFIG)
+            .limit(1)
+            .get()
+            .await()
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        false
+    }
 }
 
 private fun getDefaultWebClientId(context: Context): String? {

@@ -17,3 +17,17 @@ local.properties
 .env
 debug.keystore
 *-debug.log
+
+# Chat screenshots / uploaded preview assets (never push to GitHub)
+/public/
+public/assets/aistudio/
+
+# Private Firebase backend config, rules, schema, and signing keys
+app/google-services.json
+app/src/main/res/values/firebase_applet_config.xml
+firebase.json
+firebase-blueprint.json
+firestore.rules
+firestore.test.js
+my-upload-key.jks
+debug.keystore.base64

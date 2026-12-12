@@ -18,6 +18,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
+import com.example.BuildConfig
 import com.example.MySoftphoneApp
 import com.example.audio.SimCallRecorder
 import com.example.core.model.AccountRuntimeState
@@ -42,6 +43,8 @@ import com.example.remote.RemoteAppConfig
 import com.example.remote.RemoteBannerPrefs
 import com.example.remote.SocialLinkItem
 import com.example.remote.authStateFlow
+import com.example.remote.checkServerAdminAccess
+import com.example.remote.hasConfiguredAdminEmail
 import com.example.remote.isAuthorizedAdmin
 import com.example.remote.isFeatureLocked
 import com.example.telecom.MissedCallNotificationHelper
@@ -70,6 +73,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -240,8 +244,14 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
 
     val isAdminSignedIn: StateFlow<Boolean> = runCatching {
         Firebase.auth.authStateFlow()
-            .combine(_deviceInstallId) { user, _ ->
-                val admin = isAuthorizedAdmin(user)
+            .map { user ->
+                val admin = if (user == null || !user.isEmailVerified) {
+                    false
+                } else if (hasConfiguredAdminEmail()) {
+                    isAuthorizedAdmin(user)
+                } else {
+                    checkServerAdminAccess(app, user)
+                }
                 if (admin) {
                     RemoteBannerPrefs.setPublisherDevice(app, true)
                 }
