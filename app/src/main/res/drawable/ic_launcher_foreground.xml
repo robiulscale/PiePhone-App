@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/piphone_app_logo_1797092371804"
+        android:drawable="@drawable/ic_piphone_app_icon"
         android:gravity="center" />
 </layer-list>
