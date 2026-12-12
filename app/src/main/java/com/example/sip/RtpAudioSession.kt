@@ -33,7 +33,8 @@ class RtpAudioSession(
     initialPayloadType: Int = 0,
     private val enableAec: Boolean = true,
     private val enableNs: Boolean = true,
-    private val onDiagnostic: ((summary: String, detail: String) -> Unit)? = null
+    private val onDiagnostic: ((summary: String, detail: String) -> Unit)? = null,
+    private val onMicRecoveryNeeded: (() -> Unit)? = null
 ) {
     private val socket = DatagramSocket(0)
     val rawSocket: DatagramSocket get() = socket
@@ -83,6 +84,12 @@ class RtpAudioSession(
 
     @Volatile
     private var lastRxPcm: ShortArray = ShortArray(FRAME_SAMPLES)
+
+    @Volatile
+    private var lastTxErrorLogMs: Long = 0L
+
+    @Volatile
+    private var lastMicRecoveryMs: Long = 0L
 
     @Volatile
     private var preferredOutputDevice: AudioDeviceInfo? = null
@@ -285,7 +292,7 @@ class RtpAudioSession(
         val useEffects = (stage == 0)
         // Match native 8000 Hz G.711 rate first so AudioRecord/AudioTrack/AEC share the same clock
         val sampleRates = listOf(SAMPLE_RATE, 16000)
-        val sources = when (stage % 5) {
+        val sources = when (stage % 4) {
             0 -> listOf(
                 MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                 MediaRecorder.AudioSource.MIC,
@@ -301,13 +308,10 @@ class RtpAudioSession(
                 MediaRecorder.AudioSource.MIC,
                 MediaRecorder.AudioSource.VOICE_COMMUNICATION
             )
-            3 -> listOf(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                MediaRecorder.AudioSource.DEFAULT
-            )
             else -> listOf(
-                MediaRecorder.AudioSource.DEFAULT,
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                MediaRecorder.AudioSource.DEFAULT
             )
         }
 
@@ -319,7 +323,7 @@ class RtpAudioSession(
                 AudioFormat.ENCODING_PCM_16BIT
             )
             if (minBufRaw <= 0) continue
-            val bufSize = minBufRaw.coerceAtLeast(frameSamples * 2 * 10)
+            val bufSize = minBufRaw.coerceAtLeast(frameSamples * 2 * 12)
 
             for (src in sources) {
                 val rec = runCatching {
@@ -458,6 +462,15 @@ class RtpAudioSession(
                     "PT=$pt seq=$seq"
                 )
             }
+        }.onFailure { err ->
+            val nowMs = System.currentTimeMillis()
+            if (running.get() && nowMs - lastTxErrorLogMs >= 10_000L) {
+                lastTxErrorLogMs = nowMs
+                onDiagnostic?.invoke(
+                    "RTP TX send error -> ${addr.hostAddress}:$port",
+                    err.message ?: err.javaClass.simpleName
+                )
+            }
         }
     }
 
@@ -472,27 +485,37 @@ class RtpAudioSession(
         var exactZeroFrames = 0
         var emptyReads = 0
         var errorReads = 0
-        var stageSwitches = 0
         var lastTxMs = System.currentTimeMillis()
         var lastRate = recordSampleRate
 
         while (running.get()) {
             val nowMs = System.currentTimeMillis()
             val rec = audioRecord
-            if (rec == null) {
+            val isRecStopped = rec != null && (
+                rec.state != AudioRecord.STATE_INITIALIZED ||
+                    rec.recordingState != AudioRecord.RECORDSTATE_RECORDING
+                )
+            if (rec == null || isRecStopped) {
                 if (!onHold.get() && nowMs - lastTxMs >= 80L) {
                     sendSilenceKeepAlive(packetBuf)
                     lastTxMs = nowMs
                 }
-                Thread.sleep(20)
-                errorReads++
-                if (errorReads >= 10) {
+                if (isRecStopped || errorReads >= 10) {
                     errorReads = 0
                     accSamples = 0
-                    val nextStage = (micStageIndex + 1) % 5
-                    startAudioRecord(stage = nextStage)
-                    lastRate = recordSampleRate
+                    exactZeroFrames = 0
+                    if (nowMs - lastMicRecoveryMs >= 1_500L) {
+                        lastMicRecoveryMs = nowMs
+                        onMicRecoveryNeeded?.invoke()
+                        // Prefer re-initializing VOICE_COMMUNICATION cleanly on OS-stopped capture
+                        val nextStage = if (isRecStopped) 0 else (micStageIndex + 1) % 4
+                        startAudioRecord(stage = nextStage)
+                        lastRate = recordSampleRate
+                    }
+                } else {
+                    errorReads++
                 }
+                Thread.sleep(20)
                 continue
             }
 
@@ -514,10 +537,13 @@ class RtpAudioSession(
                     sendSilenceKeepAlive(packetBuf)
                     lastTxMs = nowMs
                 }
-                if (errorReads >= 10) {
+                if (errorReads >= 10 && nowMs - lastMicRecoveryMs >= 1_500L) {
                     errorReads = 0
                     accSamples = 0
-                    val nextStage = (micStageIndex + 1) % 5
+                    exactZeroFrames = 0
+                    lastMicRecoveryMs = nowMs
+                    onMicRecoveryNeeded?.invoke()
+                    val nextStage = (micStageIndex + 1) % 4
                     startAudioRecord(stage = nextStage)
                     lastRate = recordSampleRate
                 } else {
@@ -533,10 +559,13 @@ class RtpAudioSession(
                     sendSilenceKeepAlive(packetBuf)
                     lastTxMs = nowMs
                 }
-                if (emptyReads >= 50) {
+                if (emptyReads >= 120 && nowMs - lastMicRecoveryMs >= 2_000L) {
                     emptyReads = 0
                     accSamples = 0
-                    val nextStage = (micStageIndex + 1) % 5
+                    exactZeroFrames = 0
+                    lastMicRecoveryMs = nowMs
+                    onMicRecoveryNeeded?.invoke()
+                    val nextStage = (micStageIndex + 1) % 4
                     startAudioRecord(stage = nextStage)
                     lastRate = recordSampleRate
                 } else {
@@ -567,24 +596,31 @@ class RtpAudioSession(
                 accSamples = remaining
 
                 if (onHold.get()) {
+                    exactZeroFrames = 0
                     continue
                 }
 
                 val isMutedNow = muted.get()
-                if (!isMutedNow && stageSwitches < 4) {
+                if (!isMutedNow) {
                     var peak = 0
                     for (i in 0 until FRAME_SAMPLES) {
                         val a = abs(pcm8k[i].toInt())
                         if (a > peak) peak = a
                     }
-                    // Only trigger mic fallback on sustained bit-exact zero hardware lockups (2.5s)
+                    // Only recover if AudioRecord outputs sustained bit-exact zeros for 10s (avoid switching during normal pauses)
                     if (peak == 0) {
                         exactZeroFrames++
-                        if (exactZeroFrames >= 125) {
+                        val loopNowMs = System.currentTimeMillis()
+                        if (exactZeroFrames >= 500 && loopNowMs - lastMicRecoveryMs >= 15_000L) {
                             exactZeroFrames = 0
-                            stageSwitches++
                             accSamples = 0
-                            val nextStage = (micStageIndex + 1) % 5
+                            lastMicRecoveryMs = loopNowMs
+                            onMicRecoveryNeeded?.invoke()
+                            val nextStage = (micStageIndex + 1) % 4
+                            onDiagnostic?.invoke(
+                                "Sustained silent mic capture (10s zero PCM) — recovering",
+                                "Switching from stage=$micStageIndex to stage=$nextStage"
+                            )
                             startAudioRecord(stage = nextStage)
                             lastRate = recordSampleRate
                             break
@@ -592,6 +628,8 @@ class RtpAudioSession(
                     } else {
                         exactZeroFrames = 0
                     }
+                } else {
+                    exactZeroFrames = 0
                 }
 
                 if (isMutedNow) {

@@ -3,6 +3,7 @@ package com.example
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -53,6 +54,16 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleDialIntent(intent)
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if ((keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP) &&
+            viewModel.activeCall.value?.let { !it.isSimCall && it.state == CallState.RINGING_INCOMING } == true
+        ) {
+            viewModel.silenceIncomingRingtone()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     private fun updateLockScreenFlags(showOverLockScreen: Boolean) {

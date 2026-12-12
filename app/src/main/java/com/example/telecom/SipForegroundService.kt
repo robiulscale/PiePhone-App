@@ -10,14 +10,19 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 
 class SipForegroundService : Service() {
+
+    private var cpuWakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -26,9 +31,15 @@ class SipForegroundService : Service() {
         ensureChannels(this)
     }
 
+    override fun onDestroy() {
+        releaseCallLocks()
+        super.onDestroy()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                releaseCallLocks()
                 clearIncomingNotification(this)
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -37,6 +48,10 @@ class SipForegroundService : Service() {
             ACTION_INCOMING_CALL -> {
                 val caller = intent.getStringExtra(EXTRA_CALLER) ?: "Unknown Caller"
                 val account = intent.getStringExtra(EXTRA_ACCOUNT) ?: "SIP"
+                val isSipIncoming = !account.equals("SIM", ignoreCase = true)
+                if (isSipIncoming) {
+                    acquireCallLocks()
+                }
                 val notification = buildIncomingCallNotification(this, caller, account)
                 startWithType(INCOMING_NOTIFICATION_ID, notification, includeMic = false)
             }
@@ -44,12 +59,61 @@ class SipForegroundService : Service() {
                 clearIncomingNotification(this)
                 val title = intent?.getStringExtra(EXTRA_TITLE) ?: "Pi Phone Ready"
                 val body = intent?.getStringExtra(EXTRA_BODY) ?: "Listening for incoming SIP calls"
+                val isCallActive = intent?.getBooleanExtra(EXTRA_IS_ACTIVE_CALL, title.startsWith("Call:"))
+                    ?: title.startsWith("Call:")
+                if (isCallActive) {
+                    acquireCallLocks()
+                } else {
+                    releaseCallLocks()
+                }
                 val notification = buildOngoingNotification(this, title, body)
-                val isCallActive = title.startsWith("Call:")
                 startWithType(ONGOING_NOTIFICATION_ID, notification, includeMic = isCallActive)
             }
         }
         return START_STICKY
+    }
+
+    private fun acquireCallLocks() {
+        runCatching {
+            val pm = applicationContext.getSystemService(Context.POWER_SERVICE) as PowerManager
+            val wl = cpuWakeLock ?: pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "PiPhone:ActiveCallWakeLock"
+            ).apply {
+                setReferenceCounted(false)
+                cpuWakeLock = this
+            }
+            if (!wl.isHeld) {
+                // Max safety timeout (4 hours) so it never leaks permanently, renewed on state updates
+                wl.acquire(4L * 60L * 60L * 1000L)
+            }
+        }
+
+        runCatching {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return@runCatching
+            val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            val wfl = wifiLock ?: wm.createWifiLock(lockMode, "PiPhone:ActiveCallWifiLock").apply {
+                setReferenceCounted(false)
+                wifiLock = this
+            }
+            if (!wfl.isHeld) {
+                wfl.acquire()
+            }
+        }
+    }
+
+    private fun releaseCallLocks() {
+        runCatching {
+            cpuWakeLock?.let { if (it.isHeld) it.release() }
+        }
+        runCatching {
+            wifiLock?.let { if (it.isHeld) it.release() }
+        }
     }
 
     private fun startWithType(id: Int, notification: Notification, includeMic: Boolean) {
@@ -79,9 +143,10 @@ class SipForegroundService : Service() {
     companion object {
         private const val LEGACY_CHANNEL_ONGOING = "mysoftphone_sip_ongoing"
         private const val LEGACY_CHANNEL_INCOMING = "mysoftphone_sip_incoming"
+        private const val LEGACY_CHANNEL_INCOMING_V2 = "piphone_sip_incoming_v2"
 
         const val CHANNEL_ONGOING = "piphone_sip_status_v2"
-        const val CHANNEL_INCOMING = "piphone_sip_incoming_v2"
+        const val CHANNEL_INCOMING = "piphone_sip_incoming_v3"
         const val ONGOING_NOTIFICATION_ID = 4101
         const val INCOMING_NOTIFICATION_ID = 4102
 
@@ -90,15 +155,17 @@ class SipForegroundService : Service() {
         const val ACTION_STOP = "com.example.telecom.ACTION_STOP"
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_BODY = "extra_body"
+        const val EXTRA_IS_ACTIVE_CALL = "extra_is_active_call"
         const val EXTRA_CALLER = "extra_caller"
         const val EXTRA_ACCOUNT = "extra_account"
 
         fun ensureChannels(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
             val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            // Remove legacy channels whose showBadge defaulted to true on earlier installs
+            // Remove legacy channels whose showBadge or default notification sound interfered with call ringing
             runCatching { mgr.deleteNotificationChannel(LEGACY_CHANNEL_ONGOING) }
             runCatching { mgr.deleteNotificationChannel(LEGACY_CHANNEL_INCOMING) }
+            runCatching { mgr.deleteNotificationChannel(LEGACY_CHANNEL_INCOMING_V2) }
 
             val ongoing = NotificationChannel(
                 CHANNEL_ONGOING,
@@ -110,11 +177,13 @@ class SipForegroundService : Service() {
             }
             val incoming = NotificationChannel(
                 CHANNEL_INCOMING,
-                "Incoming SIP Calls",
+                "Incoming Calls",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "High-priority alerts for incoming VoIP calls"
-                enableVibration(true)
+                description = "High-priority alerts for incoming voice and video calls"
+                // Telecom handles SIM ringtone/vibration; IncomingRingtonePlayer handles SIP ringtone/vibration
+                setSound(null, null)
+                enableVibration(false)
                 setShowBadge(false)
             }
             mgr.createNotificationChannel(ongoing)
@@ -160,6 +229,7 @@ class SipForegroundService : Service() {
                 .setContentTitle("Incoming Call")
                 .setContentText("$caller via $account")
                 .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setSilent(true)
                 .setNumber(0)
                 .setBadgeIconType(NotificationCompat.BADGE_ICON_NONE)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
@@ -176,11 +246,17 @@ class SipForegroundService : Service() {
             }
         }
 
-        fun startOrUpdate(context: Context, title: String, body: String) {
+        fun startOrUpdate(
+            context: Context,
+            title: String,
+            body: String,
+            isActiveCall: Boolean = title.startsWith("Call:")
+        ) {
             val intent = Intent(context, SipForegroundService::class.java).apply {
                 action = ACTION_START_OR_UPDATE
                 putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_BODY, body)
+                putExtra(EXTRA_IS_ACTIVE_CALL, isActiveCall)
             }
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

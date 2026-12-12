@@ -35,6 +35,7 @@ interface SipEngine {
     val heldCalls: StateFlow<List<ActiveCallSession>>
     val diagnosticLogs: StateFlow<List<SipDiagnosticLog>>
     val completedCalls: SharedFlow<CompletedCallRecord>
+    val micRecoveryRequests: SharedFlow<Unit>
 
     fun updateSettings(settings: SoftphoneSettings)
     fun setPreferredOutputDevice(device: AudioDeviceInfo?)

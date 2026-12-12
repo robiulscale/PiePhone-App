@@ -33,7 +33,28 @@ class AudioRouteManager(context: Context) {
     private val callbackExecutor = Executors.newSingleThreadExecutor()
     private var commDeviceListener: Any? = null
 
+    @Volatile
+    private var inCallSessionActive: Boolean = false
+
+    @Volatile
+    private var expectedCallMuted: Boolean = false
+
+    @Suppress("DEPRECATION")
+    private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        if (!inCallSessionActive) return@OnAudioFocusChangeListener
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_GAIN,
+            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT,
+            AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK -> {
+                ensureCommunicationAudioActive(expectedCallMuted)
+                reapplyCurrentRoute()
+            }
+        }
+    }
+
     fun startCallAudioSession(preferSpeaker: Boolean = false) {
+        inCallSessionActive = true
+        expectedCallMuted = false
         requestAudioFocus()
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
         runCatching { audioManager.isMicrophoneMute = false }
@@ -61,7 +82,27 @@ class AudioRouteManager(context: Context) {
         setAudioRoute(initialRoute)
     }
 
+    fun ensureCommunicationAudioActive(expectedMuted: Boolean) {
+        if (!inCallSessionActive) return
+        expectedCallMuted = expectedMuted
+        var restored = false
+        if (audioManager.mode != AudioManager.MODE_IN_COMMUNICATION) {
+            runCatching { audioManager.mode = AudioManager.MODE_IN_COMMUNICATION }
+            restored = true
+        }
+        if (!expectedMuted && runCatching { audioManager.isMicrophoneMute }.getOrDefault(false)) {
+            runCatching { audioManager.isMicrophoneMute = false }
+            restored = true
+        }
+        if (restored) {
+            requestAudioFocus()
+            reapplyCurrentRoute()
+        }
+    }
+
     fun endCallAudioSession() {
+        inCallSessionActive = false
+        expectedCallMuted = false
         unregisterCommDeviceListener()
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -118,7 +159,9 @@ class AudioRouteManager(context: Context) {
 
     fun setAudioRoute(route: AudioRoute) {
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-        runCatching { audioManager.isMicrophoneMute = false }
+        if (!expectedCallMuted) {
+            runCatching { audioManager.isMicrophoneMute = false }
+        }
         refreshAvailableRoutes()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -226,14 +269,14 @@ class AudioRouteManager(context: Context) {
             val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                 .setAudioAttributes(attrs)
                 .setAcceptsDelayedFocusGain(false)
-                .setOnAudioFocusChangeListener { }
+                .setOnAudioFocusChangeListener(audioFocusChangeListener)
                 .build()
             focusRequest = req
             audioManager.requestAudioFocus(req)
         } else {
             @Suppress("DEPRECATION")
             audioManager.requestAudioFocus(
-                null,
+                audioFocusChangeListener,
                 AudioManager.STREAM_VOICE_CALL,
                 AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
             )
@@ -246,7 +289,7 @@ class AudioRouteManager(context: Context) {
             focusRequest = null
         } else {
             @Suppress("DEPRECATION")
-            audioManager.abandonAudioFocus(null)
+            audioManager.abandonAudioFocus(audioFocusChangeListener)
         }
     }
 }

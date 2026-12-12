@@ -3,6 +3,7 @@ package com.example
 import android.app.Application
 import com.example.audio.AudioRouteManager
 import com.example.audio.DtmfTonePlayer
+import com.example.audio.IncomingRingtonePlayer
 import com.example.core.security.KeystoreSecretStore
 import com.example.data.database.SettingsDataStore
 import com.example.data.database.SoftphoneDatabase
@@ -37,6 +38,8 @@ class MySoftphoneApp : Application() {
         private set
     lateinit var dtmfTonePlayer: DtmfTonePlayer
         private set
+    lateinit var incomingRingtonePlayer: IncomingRingtonePlayer
+        private set
     lateinit var pushGatewayClient: PushGatewayClient
         private set
     lateinit var simCallManager: SimCallManager
@@ -66,6 +69,7 @@ class MySoftphoneApp : Application() {
         sipEngine = KotlinSipEngine()
         audioRouteManager = AudioRouteManager(this)
         dtmfTonePlayer = DtmfTonePlayer()
+        incomingRingtonePlayer = IncomingRingtonePlayer(this)
         pushGatewayClient = PushGatewayClient()
         simCallManager = SimCallManager(this)
 
@@ -121,6 +125,7 @@ class MySoftphoneApp : Application() {
 
     override fun onTerminate() {
         appScope.cancel()
+        incomingRingtonePlayer.stop()
         dtmfTonePlayer.release()
         sipEngine.shutdown()
         super.onTerminate()

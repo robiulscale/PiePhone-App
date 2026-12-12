@@ -224,7 +224,7 @@ object SipMessageCodec {
             append("CSeq: $cseq REGISTER\r\n")
             append("Contact: $contactUri;expires=$expiresSec\r\n")
             append("Expires: $expiresSec\r\n")
-            append("Allow: INVITE, ACK, CANCEL, BYE, OPTIONS, INFO, REFER, NOTIFY\r\n")
+            append("Allow: INVITE, ACK, CANCEL, BYE, OPTIONS, INFO, REFER, NOTIFY, UPDATE\r\n")
             append("User-Agent: MySoftphone/1.0 (Android)\r\n")
             if (!authHeader.isNullOrBlank()) {
                 append("$authHeader\r\n")
@@ -282,7 +282,7 @@ object SipMessageCodec {
             append("Call-ID: $callId\r\n")
             append("CSeq: $cseq INVITE\r\n")
             append("Contact: $contactUri\r\n")
-            append("Allow: INVITE, ACK, CANCEL, BYE, OPTIONS, INFO, REFER, NOTIFY\r\n")
+            append("Allow: INVITE, ACK, CANCEL, BYE, OPTIONS, INFO, REFER, NOTIFY, UPDATE\r\n")
             append("Supported: replaces\r\n")
             append("User-Agent: MySoftphone/1.0 (Android)\r\n")
             if (!authHeader.isNullOrBlank()) {

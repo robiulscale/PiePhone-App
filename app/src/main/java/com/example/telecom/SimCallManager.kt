@@ -523,6 +523,10 @@ class SimCallManager(private val context: Context) {
             statusMessage = mappedState.label
         )
 
+        if (mappedState != CallState.RINGING_INCOMING) {
+            SipForegroundService.clearIncomingNotification(context)
+        }
+
         if (cachedName == null && number.isNotBlank() && number != "Unknown") {
             val isRinging = mappedState == CallState.RINGING_INCOMING
             lookupScope.launch {

@@ -71,6 +71,9 @@ class KotlinSipEngine : SipEngine {
     private val _completedCalls = MutableSharedFlow<CompletedCallRecord>(extraBufferCapacity = 16)
     override val completedCalls: SharedFlow<CompletedCallRecord> = _completedCalls.asSharedFlow()
 
+    private val _micRecoveryRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+    override val micRecoveryRequests: SharedFlow<Unit> = _micRecoveryRequests.asSharedFlow()
+
     @Volatile
     private var settings = SoftphoneSettings()
 
@@ -375,6 +378,9 @@ class KotlinSipEngine : SipEngine {
             enableNs = settings.noiseSuppression,
             onDiagnostic = { summary, detail ->
                 logSip("RTP", effectiveAccount.accountName, summary, detail)
+            },
+            onMicRecoveryNeeded = {
+                _micRecoveryRequests.tryEmit(Unit)
             }
         ).apply {
             currentPreferredDevice?.let { setPreferredOutputDevice(it) }
@@ -459,6 +465,9 @@ class KotlinSipEngine : SipEngine {
             enableNs = settings.noiseSuppression,
             onDiagnostic = { summary, detail ->
                 logSip("RTP", accountCtx.account.accountName, summary, detail)
+            },
+            onMicRecoveryNeeded = {
+                _micRecoveryRequests.tryEmit(Unit)
             }
         ).apply {
             currentPreferredDevice?.let { setPreferredOutputDevice(it) }
@@ -1367,6 +1376,60 @@ class KotlinSipEngine : SipEngine {
                 _activeCall.value = session
             }
 
+            "UPDATE" -> {
+                val existing = activeCallContexts.values.firstOrNull { it.sipCallId == sipCallId }
+                if (existing == null) {
+                    val notFound = SipMessageCodec.buildResponse(
+                        request = req,
+                        statusCode = 481,
+                        reasonPhrase = "Call/Transaction Does Not Exist",
+                        localIp = ctx.localIp,
+                        localPort = ctx.localPort,
+                        transport = ctx.account.transport,
+                        toTag = SipMessageCodec.extractTag(req.header("To")) ?: SipMessageCodec.newTag()
+                    )
+                    ctx.sendRaw(notFound, "481 Call Does Not Exist (UPDATE)")
+                    return
+                }
+                val sdp = if (req.body.isNotBlank()) SipMessageCodec.parseSdp(req.body) else null
+                if (sdp != null && sdp.remoteIp != "0.0.0.0" && sdp.audioPort > 0) {
+                    existing.rtpSession?.updateRemote(sdp.remoteIp, sdp.audioPort, sdp.codecPayloadType)
+                }
+                if (sdp != null) {
+                    existing.rtpSession?.setHold(sdp.isSendOnly)
+                }
+                val answerSdp = if (sdp != null) {
+                    existing.rtpSession?.let { rtp ->
+                        val rtpIp = existing.rtpAdvertisedIp.ifBlank { ctx.localIp }
+                        val rtpPort = if (existing.rtpAdvertisedPort > 0) existing.rtpAdvertisedPort else rtp.localPort
+                        val codecs = listOf(if (sdp.codecPayloadType == 8) "PCMA" else "PCMU")
+                        SipMessageCodec.buildSdpOffer(
+                            localIp = rtpIp,
+                            audioRtpPort = rtpPort,
+                            audioCodecs = codecs,
+                            includeVideo = existing.session.isVideoCall && sdp.videoPort != null,
+                            videoRtpPort = if (existing.session.isVideoCall) rtpPort + 2 else 0,
+                            videoCodecs = ctx.account.videoCodecs,
+                            onHold = sdp.isSendOnly
+                        )
+                    }
+                } else {
+                    null
+                }
+                val ok = SipMessageCodec.buildResponse(
+                    request = req,
+                    statusCode = 200,
+                    reasonPhrase = "OK",
+                    localIp = ctx.localIp,
+                    localPort = ctx.localPort,
+                    transport = ctx.account.transport,
+                    toTag = existing.toTag,
+                    contactUser = ctx.account.username,
+                    sdpBody = answerSdp
+                )
+                ctx.sendRaw(ok, "200 OK (UPDATE)")
+            }
+
             "BYE", "CANCEL" -> {
                 val ok = SipMessageCodec.buildResponse(
                     request = req,
@@ -1389,7 +1452,7 @@ class KotlinSipEngine : SipEngine {
                 }
             }
 
-            "OPTIONS", "NOTIFY", "MESSAGE" -> {
+            "OPTIONS", "NOTIFY", "MESSAGE", "INFO" -> {
                 extractBalanceFromMessage(req, ctx.account.balanceCurrency)?.let { bal ->
                     updateAccountBalance(ctx.account.id, bal)
                 }

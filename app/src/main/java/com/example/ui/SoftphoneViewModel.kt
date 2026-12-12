@@ -89,6 +89,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
     private val sipEngine = app.sipEngine
     private val audioRouteManager = app.audioRouteManager
     private val dtmfTonePlayer = app.dtmfTonePlayer
+    private val incomingRingtonePlayer = app.incomingRingtonePlayer
     private val pushGatewayClient = app.pushGatewayClient
     private val simCallManager = app.simCallManager
     private val analytics = app.analytics
@@ -151,7 +152,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
     ) { sipCall, simCall, deviceContacts ->
         val raw = sipCall ?: simCall ?: return@combine null
         enrichSessionCallerName(raw, deviceContacts)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val heldCalls: StateFlow<List<ActiveCallSession>> = sipEngine.heldCalls
     val diagnosticLogs: StateFlow<List<SipDiagnosticLog>> = sipEngine.diagnosticLogs
@@ -300,6 +301,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
     private val autoRecordingInFlightIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private var activeAudioSessionCallId: String? = null
     private var activeAudioSessionConnected: Boolean = false
+    private var audioHealthWatchdogJob: Job? = null
     private var callLogObserver: ContentObserver? = null
     private var callLogRefreshJob: Job? = null
     private val balanceHttpClient = OkHttpClient.Builder()
@@ -412,6 +414,9 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
                         repository.exportRecordingToPublicStorage(File(path))
                     }
                 }
+                audioHealthWatchdogJob?.cancel()
+                audioHealthWatchdogJob = null
+                incomingRingtonePlayer.stop()
                 audioRouteManager.endCallAudioSession()
                 SipForegroundService.clearIncomingNotification(app)
                 if (record.direction == CallDirection.INCOMING && record.outcome == CallOutcome.MISSED) {
@@ -423,7 +428,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 refreshRecordings()
                 refreshDeviceCallLog()
-                updateForegroundServiceState(null)
+                updateForegroundServiceState(activeCall.value)
             }
         }
 
@@ -463,6 +468,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 refreshRecordings()
                 refreshDeviceCallLog()
+                updateForegroundServiceState(activeCall.value)
             }
         }
 
@@ -473,12 +479,24 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         viewModelScope.launch {
+            sipEngine.micRecoveryRequests.collect {
+                val current = sipEngine.activeCall.value
+                if (current != null && !current.isSimCall) {
+                    audioRouteManager.ensureCommunicationAudioActive(expectedMuted = current.isMuted)
+                    sipEngine.setPreferredOutputDevice(audioRouteManager.preferredDevice.value)
+                }
+            }
+        }
+
+        viewModelScope.launch {
             sipEngine.activeCall.collect { call ->
                 if (call != null) {
                     val enriched = enrichSessionCallerName(call, _contacts.value)
                     val isNewAudioCall = activeAudioSessionCallId != call.callId
                     when (call.state) {
                         CallState.RINGING_INCOMING -> {
+                            stopAudioHealthWatchdog()
+                            incomingRingtonePlayer.start(enriched.callId)
                             SipForegroundService.notifyIncomingCall(
                                 app,
                                 enriched.remoteDisplayName,
@@ -486,6 +504,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
                             )
                         }
                         CallState.CONNECTED -> {
+                            incomingRingtonePlayer.stop()
                             if (isNewAudioCall) {
                                 activeAudioSessionCallId = call.callId
                                 activeAudioSessionConnected = true
@@ -496,11 +515,20 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
                                 activeAudioSessionConnected = true
                                 audioRouteManager.reapplyCurrentRoute()
                             }
+                            audioRouteManager.ensureCommunicationAudioActive(expectedMuted = call.isMuted)
                             sipEngine.setPreferredOutputDevice(audioRouteManager.preferredDevice.value)
+                            startAudioHealthWatchdog(call.callId)
                             updateForegroundServiceState(enriched)
                             maybeAutoRecordCall(enriched)
                         }
+                        CallState.ON_HOLD -> {
+                            incomingRingtonePlayer.stop()
+                            startAudioHealthWatchdog(call.callId)
+                            updateForegroundServiceState(enriched)
+                        }
                         CallState.DIALING, CallState.RINGING_OUTGOING -> {
+                            incomingRingtonePlayer.stop()
+                            stopAudioHealthWatchdog()
                             if (isNewAudioCall) {
                                 activeAudioSessionCallId = call.callId
                                 activeAudioSessionConnected = false
@@ -511,17 +539,27 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
                             updateForegroundServiceState(enriched)
                         }
                         CallState.ENDED -> {
+                            incomingRingtonePlayer.stop()
+                            stopAudioHealthWatchdog()
                             activeAudioSessionCallId = null
                             activeAudioSessionConnected = false
                             audioRouteManager.endCallAudioSession()
                             updateForegroundServiceState(enriched)
                         }
-                        else -> updateForegroundServiceState(enriched)
+                        else -> {
+                            incomingRingtonePlayer.stop()
+                            updateForegroundServiceState(enriched)
+                        }
                     }
-                } else if (activeAudioSessionCallId != null) {
-                    activeAudioSessionCallId = null
-                    activeAudioSessionConnected = false
-                    audioRouteManager.endCallAudioSession()
+                } else {
+                    incomingRingtonePlayer.stop()
+                    stopAudioHealthWatchdog()
+                    if (activeAudioSessionCallId != null) {
+                        activeAudioSessionCallId = null
+                        activeAudioSessionConnected = false
+                        audioRouteManager.endCallAudioSession()
+                    }
+                    updateForegroundServiceState(simCallManager.activeSimCall.value)
                 }
             }
         }
@@ -530,6 +568,11 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
             simCallManager.activeSimCall.collect { simCall ->
                 if (simCall != null && simCall.state == CallState.CONNECTED) {
                     maybeAutoRecordCall(enrichSessionCallerName(simCall, _contacts.value))
+                } else if (simCall != null && simCall.state == CallState.ENDED) {
+                    simCallRecorder.stop()
+                }
+                if (sipEngine.activeCall.value == null) {
+                    updateForegroundServiceState(simCall)
                 }
             }
         }
@@ -679,7 +722,12 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun silenceIncomingRingtone() {
+        incomingRingtonePlayer.silence()
+    }
+
     fun answerIncomingCall(isVideo: Boolean) {
+        incomingRingtonePlayer.stop()
         val call = activeCall.value ?: return
         if (call.isSimCall) {
             simCallManager.answerSimCall()
@@ -690,6 +738,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
                 preferSpeaker = isVideo && settings.value.defaultSpeakerForVideo
             )
             sipEngine.setPreferredOutputDevice(audioRouteManager.preferredDevice.value)
+            updateForegroundServiceState(call.copy(state = CallState.CONNECTED))
             viewModelScope.launch {
                 sipEngine.answerCall(call.callId, isVideo)
             }
@@ -697,6 +746,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun rejectIncomingCall() {
+        incomingRingtonePlayer.stop()
         val call = activeCall.value ?: return
         if (call.isSimCall) {
             simCallManager.rejectSimCall()
@@ -1544,22 +1594,53 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private fun startAudioHealthWatchdog(callId: String) {
+        if (audioHealthWatchdogJob?.isActive == true) return
+        audioHealthWatchdogJob = viewModelScope.launch {
+            while (true) {
+                delay(15_000L)
+                val current = sipEngine.activeCall.value
+                if (current == null || current.isSimCall || current.callId != callId ||
+                    (current.state != CallState.CONNECTED && current.state != CallState.ON_HOLD)
+                ) {
+                    break
+                }
+                audioRouteManager.ensureCommunicationAudioActive(expectedMuted = current.isMuted)
+                sipEngine.setPreferredOutputDevice(audioRouteManager.preferredDevice.value)
+            }
+        }
+    }
+
+    private fun stopAudioHealthWatchdog() {
+        audioHealthWatchdogJob?.cancel()
+        audioHealthWatchdogJob = null
+    }
+
     private fun updateForegroundServiceState(call: ActiveCallSession?) {
+        val hasActiveSipCall = call != null && !call.isSimCall &&
+            call.state != CallState.ENDED && call.state != CallState.IDLE
+        val isSimRecording = call != null && call.isSimCall && call.isRecording &&
+            call.state != CallState.ENDED && call.state != CallState.IDLE
+        if (hasActiveSipCall || isSimRecording) {
+            val active = call!!
+            SipForegroundService.startOrUpdate(
+                context = app,
+                title = "Call: ${active.remoteDisplayName}",
+                body = "${active.state.label} • ${active.accountName}",
+                isActiveCall = true
+            )
+            return
+        }
         if (!settings.value.foregroundServiceEnabled) {
             SipForegroundService.stop(app)
             return
         }
-        if (call != null && call.state != CallState.ENDED && call.state != CallState.IDLE) {
+        if (accountStates.value.values.any { it.status == RegistrationStatus.REGISTERED }) {
             SipForegroundService.startOrUpdate(
-                app,
-                "Call: ${call.remoteDisplayName}",
-                "${call.state.label} • ${call.accountName}"
-            )
-        } else if (accountStates.value.values.any { it.status == RegistrationStatus.REGISTERED }) {
-            SipForegroundService.startOrUpdate(
-                app,
-                "Pi Phone Ready",
-                "SIP account registered for incoming calls"
+                context = app,
+                title = "Pi Phone Ready",
+                body = "SIP account registered for incoming calls",
+                isActiveCall = false
             )
         } else {
             SipForegroundService.stop(app)
@@ -1630,6 +1711,8 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     override fun onCleared() {
+        audioHealthWatchdogJob?.cancel()
+        incomingRingtonePlayer.stop()
         runCatching { connectivityManager.unregisterNetworkCallback(networkCallback) }
         unregisterCallLogObserver()
         stopRecordingPlayback()

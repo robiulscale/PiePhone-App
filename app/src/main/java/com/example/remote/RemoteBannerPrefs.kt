@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 object RemoteBannerPrefs {
 
-    const val DISMISS_COOLDOWN_MS: Long = 5L * 60L * 60L * 1000L // 5 hours
+    const val DISMISS_COOLDOWN_MS: Long = 1L * 60L * 60L * 1000L // 1 hour
 
     private const val PREFS_NAME = "piphone_remote_sync_prefs"
     private const val KEY_IS_PUBLISHER_DEVICE = "is_admin_publisher_device"
