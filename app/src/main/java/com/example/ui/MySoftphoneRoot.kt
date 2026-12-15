@@ -857,6 +857,7 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                         availableAudioRoutes = availableAudioRoutes,
                         recordingConsentAccepted = settings.recordingConsentAccepted,
                         hasCameraPermission = hasCameraPermission,
+                        voiceChangerVisible = remoteConfig?.voiceChangerVisible != false,
                         onRequestCameraPermission = {
                             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
                         },
@@ -882,6 +883,7 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                         onToggleHold = viewModel::toggleHold,
                         onToggleSpeakerphone = viewModel::toggleSpeakerphone,
                         onSelectAudioRoute = viewModel::setAudioRoute,
+                        onSelectVoicePreset = viewModel::setVoicePreset,
                         onSendDtmf = viewModel::sendInCallDtmf,
                         onToggleVideoMute = viewModel::toggleVideoMute,
                         onToggleCameraFacing = viewModel::toggleCameraFacing,

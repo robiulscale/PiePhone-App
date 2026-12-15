@@ -21,6 +21,7 @@ import java.security.SecureRandom
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import com.example.core.model.VoiceChangerPreset
 import kotlin.concurrent.thread
 import kotlin.math.abs
 
@@ -94,6 +95,11 @@ class RtpAudioSession(
     @Volatile
     private var preferredOutputDevice: AudioDeviceInfo? = null
 
+    private val voiceChanger = VoiceChangerProcessor()
+
+    @Volatile
+    private var voicePreset: VoiceChangerPreset = VoiceChangerPreset.NORMAL
+
     fun start(remoteIp: String, remotePort: Int, negotiatedPayloadType: Int? = null) {
         if (negotiatedPayloadType == 0 || negotiatedPayloadType == 8) {
             txPayloadType = negotiatedPayloadType
@@ -162,6 +168,10 @@ class RtpAudioSession(
         runCatching {
             audioTrack?.setPreferredDevice(device)
         }
+    }
+
+    fun setVoicePreset(preset: VoiceChangerPreset) {
+        voicePreset = preset
     }
 
     fun sendDtmfEvent(digit: Char) {
@@ -634,6 +644,11 @@ class RtpAudioSession(
 
                 if (isMutedNow) {
                     pcm8k.fill(0)
+                } else {
+                    val activePreset = voicePreset
+                    if (activePreset != VoiceChangerPreset.NORMAL) {
+                        voiceChanger.processFrame(pcm8k, FRAME_SAMPLES, activePreset)
+                    }
                 }
 
                 recordMixedFrame(pcm8k, lastRxPcm)

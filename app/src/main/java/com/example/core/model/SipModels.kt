@@ -49,6 +49,20 @@ enum class ThemeMode(val label: String) {
     LIGHT("Light")
 }
 
+enum class VoiceChangerPreset(
+    val label: String,
+    val subtitle: String,
+    val pitchFactor: Float
+) {
+    NORMAL("Normal", "Natural voice", 1.0f),
+    GIRL("Girl (Meye)", "Sweet young female voice", 1.68f),
+    FEMALE("Female", "Smooth natural woman voice", 1.46f),
+    DEEP("Deep Man", "Lower warm baritone", 0.78f),
+    CHILD("Kid", "Playful child pitch", 1.92f),
+    GIANT("Giant", "Heavy deep bass voice", 0.62f),
+    ROBOT("Robot", "Metallic vocoder effect", 1.0f)
+}
+
 data class SipAccount(
     val id: Long = 0L,
     val accountName: String,
@@ -110,6 +124,7 @@ data class ActiveCallSession(
     val isRecording: Boolean = false,
     val recordingPath: String? = null,
     val audioRoute: AudioRoute = AudioRoute.EARPIECE,
+    val voicePreset: VoiceChangerPreset = VoiceChangerPreset.NORMAL,
     val negotiatedCodec: String = "PCMU/8000",
     val statusMessage: String = ""
 )

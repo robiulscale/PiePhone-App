@@ -12,6 +12,7 @@ import com.example.core.model.SipAccount
 import com.example.core.model.SipDiagnosticLog
 import com.example.core.model.SipTransport
 import com.example.core.model.SoftphoneSettings
+import com.example.core.model.VoiceChangerPreset
 import com.example.core.security.KeystoreSecretStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -945,6 +946,13 @@ class KotlinSipEngine(
         val ctx = activeCallContexts[callId] ?: return
         ctx.rtpSession?.setMuted(muted)
         ctx.session = ctx.session.copy(isMuted = muted)
+        if (_activeCall.value?.callId == callId) _activeCall.value = ctx.session
+    }
+
+    override fun setVoicePreset(callId: String, preset: VoiceChangerPreset) {
+        val ctx = activeCallContexts[callId] ?: return
+        ctx.rtpSession?.setVoicePreset(preset)
+        ctx.session = ctx.session.copy(voicePreset = preset)
         if (_activeCall.value?.callId == callId) _activeCall.value = ctx.session
     }
 

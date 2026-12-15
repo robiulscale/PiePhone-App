@@ -9,6 +9,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,30 +17,42 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChildCare
 import androidx.compose.material.icons.filled.DialerSip
 import androidx.compose.material.icons.filled.Dialpad
+import androidx.compose.material.icons.filled.Face3
 import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headset
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.SwapCalls
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
@@ -89,6 +102,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.core.model.ActiveCallSession
 import com.example.core.model.AudioRoute
 import com.example.core.model.CallState
+import com.example.core.model.VoiceChangerPreset
 import com.example.ui.components.SimNumberBadge
 import com.example.ui.components.formatDurationSeconds
 import com.example.ui.theme.AmberWarning
@@ -115,6 +129,7 @@ fun ActiveCallScreen(
     availableAudioRoutes: List<AudioRoute>,
     recordingConsentAccepted: Boolean,
     hasCameraPermission: Boolean,
+    voiceChangerVisible: Boolean = true,
     onRequestCameraPermission: () -> Unit,
     onAnswerCall: (Boolean) -> Unit,
     onRejectCall: () -> Unit,
@@ -123,6 +138,7 @@ fun ActiveCallScreen(
     onToggleHold: () -> Unit,
     onToggleSpeakerphone: () -> Unit,
     onSelectAudioRoute: (AudioRoute) -> Unit,
+    onSelectVoicePreset: (VoiceChangerPreset) -> Unit = {},
     onSendDtmf: (Char) -> Unit,
     onToggleVideoMute: () -> Unit,
     onToggleCameraFacing: () -> Unit,
@@ -135,7 +151,14 @@ fun ActiveCallScreen(
     var elapsedSeconds by remember(call.callId, call.connectedTimeMs) { mutableIntStateOf(0) }
     var showDtmfSheet by remember { mutableStateOf(false) }
     var showAudioSheet by remember { mutableStateOf(false) }
+    var showVoiceChangerSheet by remember { mutableStateOf(false) }
     var showTransferDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(voiceChangerVisible, call.isSimCall) {
+        if (!voiceChangerVisible || call.isSimCall) {
+            showVoiceChangerSheet = false
+        }
+    }
 
     LaunchedEffect(call.callId, call.connectedTimeMs, call.state) {
         val connectedAt = call.connectedTimeMs
@@ -445,6 +468,73 @@ fun ActiveCallScreen(
                     }
                 }
             } else {
+                if (!call.isSimCall && voiceChangerVisible) {
+                    val isVoiceModified = call.voicePreset != VoiceChangerPreset.NORMAL
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (isVoiceModified) {
+                            CyanPrimary.copy(alpha = if (isDark) 0.24f else 0.16f)
+                        } else {
+                            glassContainerColor(elevated = false, alphaBoost = 0.04f)
+                        },
+                        border = BorderStroke(
+                            width = 1.dp,
+                            brush = if (isVoiceModified) {
+                                Brush.horizontalGradient(listOf(CyanPrimary, EmeraldCall))
+                            } else {
+                                glassBorderBrush()
+                            }
+                        ),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable { showVoiceChangerSheet = true }
+                            .testTag("call_voice_changer_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.GraphicEq,
+                                contentDescription = "Voice Changer",
+                                tint = if (isVoiceModified) CyanPrimary else primaryInk,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = if (isVoiceModified) {
+                                    "Voice: ${call.voicePreset.label}"
+                                } else {
+                                    "Voice Changer"
+                                },
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (isVoiceModified) CyanPrimary else primaryInk
+                            )
+                            if (isVoiceModified) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = CyanPrimary.copy(alpha = 0.22f)
+                                ) {
+                                    Text(
+                                        text = "Active",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = CyanPrimary,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = "Normal",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = secondaryInk
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
+
                 // iPhone Liquid Glass Translucent Control Card (3x2 grid + Red End Call button)
                 LiquidGlassCard(
                     shape = RoundedCornerShape(32.dp),
@@ -662,6 +752,125 @@ fun ActiveCallScreen(
                     }
                 }
                 Spacer(modifier = Modifier.height(24.dp))
+            }
+        }
+    }
+
+    if (showVoiceChangerSheet && !call.isSimCall && voiceChangerVisible) {
+        ModalBottomSheet(
+            onDismissRequest = { showVoiceChangerSheet = false },
+            containerColor = glassContainerColor(elevated = true, alphaBoost = 0.14f),
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        Text(
+                            text = "Voice Changer",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        Text(
+                            text = "Real-time voice effect for this SIP call",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (call.voicePreset != VoiceChangerPreset.NORMAL) {
+                        TextButton(
+                            onClick = {
+                                onSelectVoicePreset(VoiceChangerPreset.NORMAL)
+                                showVoiceChangerSheet = false
+                            }
+                        ) {
+                            Text("Reset")
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                VoiceChangerPreset.entries.forEach { preset ->
+                    val selected = call.voicePreset == preset
+                    val presetIcon = when (preset) {
+                        VoiceChangerPreset.NORMAL -> Icons.Filled.RecordVoiceOver
+                        VoiceChangerPreset.GIRL -> Icons.Filled.Face3
+                        VoiceChangerPreset.FEMALE -> Icons.Filled.AutoAwesome
+                        VoiceChangerPreset.DEEP -> Icons.Filled.GraphicEq
+                        VoiceChangerPreset.CHILD -> Icons.Filled.ChildCare
+                        VoiceChangerPreset.GIANT -> Icons.Filled.Campaign
+                        VoiceChangerPreset.ROBOT -> Icons.Filled.SmartToy
+                    }
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 56.dp)
+                            .clickable {
+                                onSelectVoicePreset(preset)
+                                showVoiceChangerSheet = false
+                            }
+                            .testTag("voice_preset_${preset.name.lowercase()}"),
+                        shape = RoundedCornerShape(16.dp),
+                        border = if (selected) {
+                            BorderStroke(1.2.dp, CyanPrimary)
+                        } else {
+                            null
+                        },
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (selected) {
+                                CyanPrimary.copy(alpha = 0.16f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.50f)
+                            }
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = presetIcon,
+                                contentDescription = null,
+                                tint = if (selected) CyanPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = preset.label,
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
+                                    color = if (selected) CyanPrimary else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = preset.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = "Selected",
+                                    tint = CyanPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(22.dp))
             }
         }
     }

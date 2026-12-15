@@ -8,6 +8,7 @@ import com.example.core.model.CallOutcome
 import com.example.core.model.SipAccount
 import com.example.core.model.SipDiagnosticLog
 import com.example.core.model.SoftphoneSettings
+import com.example.core.model.VoiceChangerPreset
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
@@ -50,6 +51,7 @@ interface SipEngine {
     suspend fun blindTransfer(callId: String, targetUri: String): Result<Unit>
     suspend fun attendedTransfer(callId: String, targetCallId: String): Result<Unit>
     fun toggleMute(callId: String, muted: Boolean)
+    fun setVoicePreset(callId: String, preset: VoiceChangerPreset)
     fun toggleVideoMute(callId: String, muted: Boolean)
     fun toggleCameraFacing(callId: String)
     fun startRecording(callId: String, outputFile: File): Result<Unit>

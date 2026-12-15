@@ -34,6 +34,7 @@ import com.example.core.model.RegistrationStatus
 import com.example.core.model.SipAccount
 import com.example.core.model.SipDiagnosticLog
 import com.example.core.model.SoftphoneSettings
+import com.example.core.model.VoiceChangerPreset
 import com.example.push.PushGatewayClient
 import com.example.remote.BroadcastNotice
 import com.example.remote.BroadcastNotificationHelper
@@ -386,6 +387,17 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             settings.collect { s ->
                 sipEngine.updateSettings(s)
+            }
+        }
+
+        viewModelScope.launch {
+            remoteConfig.collect { cfg ->
+                if (cfg != null && !cfg.voiceChangerVisible) {
+                    val call = sipEngine.activeCall.value
+                    if (call != null && !call.isSimCall && call.voicePreset != VoiceChangerPreset.NORMAL) {
+                        sipEngine.setVoicePreset(call.callId, VoiceChangerPreset.NORMAL)
+                    }
+                }
             }
         }
 
@@ -819,6 +831,17 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
         } else {
             sipEngine.toggleMute(call.callId, !call.isMuted)
         }
+    }
+
+    fun setVoicePreset(preset: VoiceChangerPreset) {
+        val call = activeCall.value ?: return
+        if (call.isSimCall) return
+        if (remoteConfig.value?.voiceChangerVisible == false && preset != VoiceChangerPreset.NORMAL) {
+            sipEngine.setVoicePreset(call.callId, VoiceChangerPreset.NORMAL)
+            _uiMessages.tryEmit("Voice Changer is disabled by the administrator.")
+            return
+        }
+        sipEngine.setVoicePreset(call.callId, preset)
     }
 
     fun toggleHold() {

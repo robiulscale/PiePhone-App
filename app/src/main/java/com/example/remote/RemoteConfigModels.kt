@@ -33,6 +33,7 @@ data class RemoteAppConfig(
     val maintenanceMessage: String = "",
     val portalUrl: String = "https://amarip.net",
     val balanceCheckerVisible: Boolean = true,
+    val voiceChangerVisible: Boolean = true,
     val developerSectionVisible: Boolean = true,
     val developerSectionTitle: String = "Developer",
     val useCustomSocialLinks: Boolean = false,

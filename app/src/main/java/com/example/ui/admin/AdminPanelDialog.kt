@@ -504,7 +504,7 @@ private fun AdminConsoleBody(
                     viewModel.toggleUpdateReleaseActive(it)
                 },
                 onDeleteUpdate = { viewModel.deleteUpdateRelease(it) },
-                onSaveAppSettings = { annOn, annTitle, annBody, annUrl, annLabel, maintOn, maintMsg, portalUrl, balVisible, devVisible, devTitle ->
+                onSaveAppSettings = { annOn, annTitle, annBody, annUrl, annLabel, maintOn, maintMsg, portalUrl, balVisible, voiceChangerOn, devVisible, devTitle ->
                     val current = (configState as? RemoteUiState.Success)?.data
                     viewModel.saveConfig(
                         latestVersionCode = current?.latestVersionCode ?: 1L,
@@ -522,6 +522,7 @@ private fun AdminConsoleBody(
                         maintenanceMessage = maintMsg,
                         portalUrl = portalUrl,
                         balanceCheckerVisible = balVisible,
+                        voiceChangerVisible = voiceChangerOn,
                         developerSectionVisible = devVisible,
                         developerSectionTitle = devTitle,
                         useCustomSocialLinks = current?.useCustomSocialLinks ?: false,
@@ -842,6 +843,7 @@ private fun RemoteConfigTab(
         maintenanceMessage: String,
         portalUrl: String,
         balanceCheckerVisible: Boolean,
+        voiceChangerVisible: Boolean,
         developerSectionVisible: Boolean,
         developerSectionTitle: String
     ) -> Unit
@@ -897,6 +899,9 @@ private fun RemoteConfigTab(
             var portalUrl by remember(existing) { mutableStateOf(existing?.portalUrl ?: "https://amarip.net") }
             var balanceCheckerVisible by remember(existing) {
                 mutableStateOf(existing?.balanceCheckerVisible ?: true)
+            }
+            var voiceChangerVisible by remember(existing) {
+                mutableStateOf(existing?.voiceChangerVisible ?: true)
             }
             var developerSectionVisible by remember(existing) {
                 mutableStateOf(existing?.developerSectionVisible ?: true)
@@ -1222,6 +1227,29 @@ private fun RemoteConfigTab(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp)
+                    ) {
+                        Text("Show In-Call Voice Changer", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = "Turn off to hide Voice Changer on all phones, or turn on anytime",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = voiceChangerVisible,
+                        onCheckedChange = { voiceChangerVisible = it },
+                        modifier = Modifier.testTag("admin_voice_changer_switch")
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
                     Text("Show Developer / Social Section", style = MaterialTheme.typography.bodyMedium)
                     Switch(checked = developerSectionVisible, onCheckedChange = { developerSectionVisible = it })
                 }
@@ -1247,6 +1275,7 @@ private fun RemoteConfigTab(
                             maintenanceMessage,
                             portalUrl,
                             balanceCheckerVisible,
+                            voiceChangerVisible,
                             developerSectionVisible,
                             developerSectionTitle
                         )
