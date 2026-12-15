@@ -13,6 +13,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.example.core.model.CallState
+import com.example.remote.BroadcastNotificationHelper
 import com.example.telecom.MissedCallNotificationHelper
 import com.example.ui.MySoftphoneRoot
 import com.example.ui.SoftphoneViewModel
@@ -87,6 +88,10 @@ class MainActivity : ComponentActivity() {
             intent.removeExtra(MissedCallNotificationHelper.EXTRA_OPEN_RECENTS)
             viewModel.requestOpenRecents()
             viewModel.onRecentsViewed()
+        }
+        if (intent?.getBooleanExtra(BroadcastNotificationHelper.EXTRA_START_IN_APP_UPDATE, false) == true) {
+            intent.removeExtra(BroadcastNotificationHelper.EXTRA_START_IN_APP_UPDATE)
+            viewModel.requestInAppUpdateFromNotification()
         }
         val data = intent?.data ?: return
         if (data.scheme.equals("tel", ignoreCase = true)) {

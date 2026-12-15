@@ -45,14 +45,17 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Dialpad
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.Dialpad
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
@@ -100,6 +103,7 @@ import androidx.navigation.compose.rememberNavController
 import com.example.BuildConfig
 import com.example.core.model.CallState
 import com.example.core.model.DeviceContact
+import com.example.remote.InAppUpdateState
 import com.example.remote.ProFeature
 import com.example.remote.RemoteBannerPrefs
 import com.example.remote.isFeatureLocked
@@ -115,6 +119,7 @@ import com.example.ui.contacts.ContactsScreen
 import com.example.ui.dialer.DialerScreen
 import com.example.ui.history.HistoryScreen
 import com.example.ui.settings.SettingsScreen
+import com.example.ui.theme.CoralDanger
 import com.example.ui.theme.GlassNavDestination
 import com.example.ui.theme.LiquidGlassBackdrop
 import com.example.ui.theme.LiquidGlassFloatingNavBar
@@ -163,6 +168,8 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
     val isAdminOrPublisher = isAdminSignedIn || isPublisherDevice
     val savedProLicenseKey by viewModel.savedProLicenseKey.collectAsStateWithLifecycle()
     val deviceInstallId by viewModel.deviceInstallId.collectAsStateWithLifecycle()
+    val inAppUpdateState by viewModel.inAppUpdateState.collectAsStateWithLifecycle()
+    val pendingInAppUpdateTrigger by viewModel.pendingInAppUpdateTrigger.collectAsStateWithLifecycle()
 
     val isFullAppLocked = remember(remoteConfig, hasProAccess) {
         remoteConfig.isFeatureLocked(ProFeature.FULL_APP, hasProAccess)
@@ -484,12 +491,25 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
             }
         }
 
+        LaunchedEffect(pendingInAppUpdateTrigger, remoteConfig) {
+            val cfg = remoteConfig
+            if (pendingInAppUpdateTrigger &&
+                cfg != null &&
+                cfg.latestVersionCode > BuildConfig.VERSION_CODE &&
+                cfg.updateUrl.startsWith("http", ignoreCase = true)
+            ) {
+                viewModel.consumeInAppUpdateTrigger()
+                viewModel.startInAppUpdate(cfg.updateUrl, cfg.latestVersionName)
+            }
+        }
+
         val latestRoute by rememberUpdatedState(currentRoute)
         DisposableEffect(lifecycleOwner) {
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
                     bannerClockMs = System.currentTimeMillis()
                     viewModel.onAppCheckedFromLauncher(viewingRecents = latestRoute == ROUTE_HISTORY)
+                    viewModel.onAppResumedForUpdate()
                 }
             }
             lifecycleOwner.lifecycle.addObserver(observer)
@@ -942,9 +962,32 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                     cfg != null &&
                         updateSig != null &&
                         !isAdminOrPublisher &&
-                        (cfg.forceUpdate || !RemoteBannerPrefs.isWithinCooldown(updateSig, dismissedUpdate, bannerClockMs)) -> {
-                        val hasLink = cfg.updateUrl.startsWith("http")
+                        (
+                            cfg.forceUpdate ||
+                                pendingInAppUpdateTrigger ||
+                                inAppUpdateState !is InAppUpdateState.Idle ||
+                                !RemoteBannerPrefs.isWithinCooldown(updateSig, dismissedUpdate, bannerClockMs)
+                            ) -> {
+                        val hasLink = cfg.updateUrl.startsWith("http", ignoreCase = true)
                         val canSkip = !cfg.forceUpdate
+                        val updateState = inAppUpdateState
+                        val primaryButtonLabel = when {
+                            !hasLink -> null
+                            updateState is InAppUpdateState.Resolving -> "Preparing…"
+                            updateState is InAppUpdateState.Downloading ->
+                                updateState.progressPercent?.let { "Downloading $it%" } ?: "Downloading…"
+                            updateState is InAppUpdateState.ReadyToInstall -> "Update"
+                            updateState is InAppUpdateState.Error -> "Retry Update"
+                            else -> "Update Now"
+                        }
+                        val primaryButtonIcon = when (updateState) {
+                            is InAppUpdateState.ReadyToInstall -> Icons.Filled.SystemUpdate
+                            is InAppUpdateState.Error -> Icons.Filled.Refresh
+                            else -> Icons.Filled.Download
+                        }
+                        val isDownloadingNow = updateState is InAppUpdateState.Resolving ||
+                            updateState is InAppUpdateState.Downloading
+
                         CenterRemoteModalBanner(
                             icon = Icons.Filled.SystemUpdate,
                             badgeText = "v${cfg.latestVersionName}",
@@ -954,26 +997,40 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                             body = cfg.updateMessage.ifBlank {
                                 "A new version of Pi Phone is ready. Please update to continue using Pi Phone."
                             },
-                            primaryLabel = if (hasLink) "Update Now" else null,
+                            primaryLabel = primaryButtonLabel,
+                            primaryIcon = primaryButtonIcon,
+                            primaryEnabled = !isDownloadingNow,
                             onPrimary = {
                                 if (hasLink) {
-                                    openUrlExternally(cfg.updateUrl)
+                                    when (updateState) {
+                                        is InAppUpdateState.ReadyToInstall -> viewModel.installDownloadedUpdate()
+                                        else -> viewModel.startInAppUpdate(cfg.updateUrl, cfg.latestVersionName)
+                                    }
                                 }
                             },
-                            skipLabel = if (canSkip) "Skip" else null,
+                            skipLabel = when {
+                                isDownloadingNow && canSkip -> "Cancel"
+                                canSkip -> "Skip"
+                                else -> null
+                            },
                             onSkip = if (canSkip) {
                                 {
-                                    val now = System.currentTimeMillis()
-                                    bannerClockMs = now
-                                    dismissedUpdate = RemoteBannerPrefs.markUpdateDismissed(
-                                        context,
-                                        updateSig,
-                                        now
-                                    )
+                                    if (isDownloadingNow) {
+                                        viewModel.cancelInAppUpdate()
+                                    } else {
+                                        val now = System.currentTimeMillis()
+                                        bannerClockMs = now
+                                        dismissedUpdate = RemoteBannerPrefs.markUpdateDismissed(
+                                            context,
+                                            updateSig,
+                                            now
+                                        )
+                                    }
                                 }
                             } else {
                                 null
                             },
+                            inAppUpdateState = if (hasLink) updateState else InAppUpdateState.Idle,
                             showAdminButton = false,
                             onOpenAdmin = { showAdminFromPaywall = true }
                         )
@@ -1121,6 +1178,9 @@ private fun CenterRemoteModalBanner(
     onPrimary: () -> Unit,
     skipLabel: String?,
     onSkip: (() -> Unit)?,
+    primaryIcon: ImageVector = Icons.AutoMirrored.Filled.OpenInNew,
+    primaryEnabled: Boolean = true,
+    inAppUpdateState: InAppUpdateState = InAppUpdateState.Idle,
     showAdminButton: Boolean = false,
     onOpenAdmin: (() -> Unit)? = null
 ) {
@@ -1233,6 +1293,83 @@ private fun CenterRemoteModalBanner(
                     }
                 }
 
+                when (inAppUpdateState) {
+                    is InAppUpdateState.Resolving -> {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Preparing update package…",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                    is InAppUpdateState.Downloading -> {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        val pct = inAppUpdateState.progressPercent
+                        if (pct != null) {
+                            LinearProgressIndicator(
+                                progress = { (pct / 100f).coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        val downloadedMb = inAppUpdateState.downloadedBytes / (1024f * 1024f)
+                        val sizeText = if (inAppUpdateState.totalBytes > 0L) {
+                            val totalMb = inAppUpdateState.totalBytes / (1024f * 1024f)
+                            String.format("%.1f / %.1f MB", downloadedMb, totalMb)
+                        } else {
+                            String.format("%.1f MB", downloadedMb)
+                        }
+                        val pctText = pct?.let { "$it% • " }.orEmpty()
+                        Text(
+                            text = "Downloading inside app… $pctText$sizeText",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.primary,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                    is InAppUpdateState.ReadyToInstall -> {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Text(
+                            text = if (inAppUpdateState.needsInstallPermission) {
+                                "Allow 'Install unknown apps' for Pi Phone, then tap Update."
+                            } else {
+                                "Download complete! Tap Update to install."
+                            },
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                    is InAppUpdateState.Error -> {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Text(
+                            text = inAppUpdateState.message,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = CoralDanger,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                    InAppUpdateState.Idle -> Unit
+                }
+
                 val hasSkipButton = onSkip != null && !skipLabel.isNullOrBlank()
                 val hasPrimaryButton = !primaryLabel.isNullOrBlank()
                 if (hasSkipButton || hasPrimaryButton) {
@@ -1257,6 +1394,7 @@ private fun CenterRemoteModalBanner(
                         if (hasPrimaryButton) {
                             Button(
                                 onClick = onPrimary,
+                                enabled = primaryEnabled,
                                 shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier
                                     .weight(1f)
@@ -1264,7 +1402,7 @@ private fun CenterRemoteModalBanner(
                                     .testTag("center_banner_primary_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                    imageVector = primaryIcon,
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp)
                                 )

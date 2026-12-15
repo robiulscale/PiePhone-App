@@ -975,7 +975,11 @@ private fun RemoteConfigTab(
                 OutlinedTextField(
                     value = updateUrl,
                     onValueChange = { if (it.length <= 500) updateUrl = it },
-                    label = { Text("Direct Update / APK Download URL") },
+                    label = { Text("GitHub Release, Google Drive, or Direct .apk URL") },
+                    placeholder = { Text("https://github.com/user/repo/releases/latest") },
+                    supportingText = {
+                        Text("Downloads & updates inside Pi Phone automatically (Drive links must be 'Anyone with the link').")
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )

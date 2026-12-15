@@ -75,7 +75,7 @@ object StunClient {
                 put(txId)
             }.array()
 
-            val serverAddr = InetAddress.getByName(host)
+            val serverAddr = resolveIpv4HostAddress(host)
             sock.send(DatagramPacket(req, req.size, serverAddr, port))
 
             val buf = ByteArray(1024)
@@ -167,7 +167,7 @@ object StunClient {
                 if (network != null) {
                     runCatching { network.bindSocket(sock) }
                 }
-                val addr = InetAddress.getByName(remoteHost)
+                val addr = resolveIpv4HostAddress(remoteHost)
                 sock.connect(addr, remotePort.coerceIn(1, 65535))
                 val local = sock.localAddress
                 if (local is Inet4Address && !local.isLoopbackAddress && !local.isAnyLocalAddress) {
@@ -178,6 +178,15 @@ object StunClient {
             }
         }.getOrNull()
         return probed ?: resolveLocalIpv4Address()
+    }
+
+    fun resolveIpv4HostAddress(host: String): InetAddress {
+        return runCatching {
+            val all = InetAddress.getAllByName(host)
+            all.firstOrNull { it is Inet4Address } ?: all.first()
+        }.getOrElse {
+            InetAddress.getByName(host)
+        }
     }
 
     fun resolveLocalIpv4Address(): String? {

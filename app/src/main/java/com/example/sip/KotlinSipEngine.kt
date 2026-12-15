@@ -122,7 +122,7 @@ class KotlinSipEngine(
             when (account.transport) {
                 SipTransport.UDP -> {
                     val sock = udpSocket ?: return
-                    val addr = InetAddress.getByName(remoteHost)
+                    val addr = StunClient.resolveIpv4HostAddress(remoteHost)
                     sock.send(DatagramPacket(bytes, bytes.size, addr, remotePort))
                 }
                 SipTransport.TCP, SipTransport.TLS -> {
@@ -407,7 +407,7 @@ class KotlinSipEngine(
         }
 
         // Attempt 1 already sent -> wait briefly, then retransmit once on the initial socket
-        if (waitForRegisterReply(initialCtx, 1200L)) return
+        if (waitForRegisterReply(initialCtx, 900L)) return
         if (initialCtx.closed || accountContexts[accountId] !== initialCtx) return
 
         runCatching {
@@ -422,7 +422,7 @@ class KotlinSipEngine(
             )
             initialCtx.sendRaw(retryMsg, "REGISTER retry #1 (${initialCtx.account.aorUri})")
         }
-        if (waitForRegisterReply(initialCtx, 1500L)) return
+        if (waitForRegisterReply(initialCtx, 1000L)) return
         if (initialCtx.closed || accountContexts[accountId] !== initialCtx) return
 
         // Phase 2: Open a fresh UDP socket WITHOUT STUN (local Wi-Fi/LAN IP + ;rport)

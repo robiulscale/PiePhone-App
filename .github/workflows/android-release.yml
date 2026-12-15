@@ -7,6 +7,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional Release tag (e.g. v1.0.3) to publish GitHub Release with APK'
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -85,4 +90,12 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'release'
         uses: softprops/action-gh-release@v2
         with:
+          files: app/build/outputs/apk/PiPhone.apk
+
+      - name: Publish GitHub Release from Workflow Dispatch
+        if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          generate_release_notes: true
           files: app/build/outputs/apk/PiPhone.apk

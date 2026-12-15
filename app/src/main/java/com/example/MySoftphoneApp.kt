@@ -11,6 +11,7 @@ import com.example.data.database.SoftphoneDatabase
 import com.example.data.repositories.SoftphoneRepository
 import com.example.push.PushGatewayClient
 import com.example.remote.BroadcastNotificationHelper
+import com.example.remote.InAppUpdateManager
 import com.example.remote.RemoteControlRepository
 import com.example.remote.resolveFirestoreDatabaseId
 import com.example.sip.KotlinSipEngine
@@ -48,6 +49,8 @@ class MySoftphoneApp : Application() {
         private set
     lateinit var analytics: com.example.analytics.AppAnalytics
         private set
+    lateinit var inAppUpdateManager: InAppUpdateManager
+        private set
 
     var remoteControlRepository: RemoteControlRepository? = null
         private set
@@ -80,6 +83,7 @@ class MySoftphoneApp : Application() {
         MissedCallNotificationHelper.ensureChannel(this)
         MissedCallNotificationHelper.syncFromPrefs(this)
         BroadcastNotificationHelper.ensureChannel(this)
+        inAppUpdateManager = InAppUpdateManager(this)
         SoftphoneConnectionService.registerPhoneAccount(this)
 
         initRemoteControlSync()

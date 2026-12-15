@@ -37,6 +37,7 @@ import com.example.core.model.SoftphoneSettings
 import com.example.push.PushGatewayClient
 import com.example.remote.BroadcastNotice
 import com.example.remote.BroadcastNotificationHelper
+import com.example.remote.InAppUpdateState
 import com.example.remote.ProFeature
 import com.example.remote.ProLicense
 import com.example.remote.RemoteAppConfig
@@ -97,6 +98,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
     private val pushGatewayClient = app.pushGatewayClient
     private val simCallManager = app.simCallManager
     private val analytics = app.analytics
+    private val inAppUpdateManager = app.inAppUpdateManager
 
     private val connectivityManager =
         app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -204,6 +206,11 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _openRecentsTrigger = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val openRecentsTrigger: SharedFlow<Unit> = _openRecentsTrigger.asSharedFlow()
+
+    val inAppUpdateState: StateFlow<InAppUpdateState> = inAppUpdateManager.state
+
+    private val _pendingInAppUpdateTrigger = MutableStateFlow(false)
+    val pendingInAppUpdateTrigger: StateFlow<Boolean> = _pendingInAppUpdateTrigger.asStateFlow()
 
     val unreadMissedCount: StateFlow<Int> = MissedCallNotificationHelper.unreadCount
 
@@ -1746,6 +1753,30 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
             .substringBefore("@")
             .substringBefore(";")
             .trim()
+    }
+
+    fun requestInAppUpdateFromNotification() {
+        _pendingInAppUpdateTrigger.value = true
+    }
+
+    fun consumeInAppUpdateTrigger() {
+        _pendingInAppUpdateTrigger.value = false
+    }
+
+    fun startInAppUpdate(url: String, versionName: String) {
+        inAppUpdateManager.startUpdate(url, versionName)
+    }
+
+    fun installDownloadedUpdate() {
+        inAppUpdateManager.installReadyUpdate()
+    }
+
+    fun onAppResumedForUpdate() {
+        inAppUpdateManager.onAppResumed()
+    }
+
+    fun cancelInAppUpdate() {
+        inAppUpdateManager.cancelDownload()
     }
 
     override fun onCleared() {
