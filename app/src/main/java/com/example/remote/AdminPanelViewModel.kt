@@ -299,6 +299,26 @@ class AdminPanelViewModel(
         }
     }
 
+    fun setVoiceChangerVisible(enabled: Boolean) {
+        if (currentUserId.isBlank()) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            val current = (configState.value as? RemoteUiState.Success)?.data ?: RemoteAppConfig()
+            val updated = current.copy(voiceChangerVisible = enabled)
+            val result = repository.saveGlobalConfigModel(updated)
+            _isSaving.value = false
+            result.onSuccess {
+                _statusMessage.value = if (enabled) {
+                    "In-Call Voice Changer ON across all phones."
+                } else {
+                    "In-Call Voice Changer OFF — hidden on all phones."
+                }
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: "Failed to update Voice Changer setting."
+            }
+        }
+    }
+
     fun createLicense(licenseKey: String, label: String, onCreated: () -> Unit) {
         if (currentUserId.isBlank()) return
         viewModelScope.launch {

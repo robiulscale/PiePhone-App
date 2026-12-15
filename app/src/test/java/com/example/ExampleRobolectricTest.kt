@@ -26,10 +26,10 @@ import org.robolectric.annotation.Config
 class ExampleRobolectricTest {
 
     @Test
-    fun `app name matches MySoftphone`() {
+    fun `app name matches Pi Phone`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appName = context.getString(R.string.app_name)
-        assertEquals("MySoftphone", appName)
+        assertEquals("Pi Phone", appName)
     }
 
     @Test
@@ -137,9 +137,9 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `recording storage targets public Recordings MySoftphone folder`() {
+    fun `recording storage targets public Recordings Pi Phone folder`() {
         val relPath = com.example.audio.CallRecordingStorage.publicRelativePath()
-        assertEquals("Recordings/MySoftphone", relPath)
+        assertEquals("Recordings/Pi Phone", relPath)
     }
 
     @Test

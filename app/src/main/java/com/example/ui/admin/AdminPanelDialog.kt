@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -504,6 +505,9 @@ private fun AdminConsoleBody(
                     viewModel.toggleUpdateReleaseActive(it)
                 },
                 onDeleteUpdate = { viewModel.deleteUpdateRelease(it) },
+                onToggleVoiceChanger = { enabled ->
+                    viewModel.setVoiceChangerVisible(enabled)
+                },
                 onSaveAppSettings = { annOn, annTitle, annBody, annUrl, annLabel, maintOn, maintMsg, portalUrl, balVisible, voiceChangerOn, devVisible, devTitle ->
                     val current = (configState as? RemoteUiState.Success)?.data
                     viewModel.saveConfig(
@@ -833,6 +837,7 @@ private fun RemoteConfigTab(
     ) -> Unit,
     onToggleUpdateActive: (AppUpdateRelease) -> Unit,
     onDeleteUpdate: (AppUpdateRelease) -> Unit,
+    onToggleVoiceChanger: (Boolean) -> Unit,
     onSaveAppSettings: (
         announcementEnabled: Boolean,
         announcementTitle: String,
@@ -918,6 +923,59 @@ private fun RemoteConfigTab(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (voiceChangerVisible) {
+                        EmeraldCall.copy(alpha = 0.14f)
+                    } else {
+                        AmberWarning.copy(alpha = 0.16f)
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.RecordVoiceOver,
+                            contentDescription = null,
+                            tint = if (voiceChangerVisible) EmeraldCall else AmberWarning,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 10.dp)
+                        ) {
+                            Text(
+                                text = "In-Call Voice Changer",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                            Text(
+                                text = if (voiceChangerVisible) {
+                                    "ON — Girl, Female, Deep, Kid & Robot shown in calls"
+                                } else {
+                                    "OFF — Hidden on all phones (tap to turn on)"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (voiceChangerVisible) EmeraldCall else AmberWarning
+                            )
+                        }
+                        Switch(
+                            checked = voiceChangerVisible,
+                            enabled = !isSaving,
+                            onCheckedChange = { next ->
+                                voiceChangerVisible = next
+                                onToggleVoiceChanger(next)
+                            },
+                            modifier = Modifier.testTag("admin_voice_changer_switch")
+                        )
+                    }
+                }
+
                 Text(
                     text = "App Version Update (Current app: v${BuildConfig.VERSION_NAME} / code ${BuildConfig.VERSION_CODE})",
                     style = MaterialTheme.typography.labelMedium,
@@ -1221,29 +1279,6 @@ private fun RemoteConfigTab(
                 ) {
                     Text("Show Balance Checker Portal", style = MaterialTheme.typography.bodyMedium)
                     Switch(checked = balanceCheckerVisible, onCheckedChange = { balanceCheckerVisible = it })
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 12.dp)
-                    ) {
-                        Text("Show In-Call Voice Changer", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            text = "Turn off to hide Voice Changer on all phones, or turn on anytime",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = voiceChangerVisible,
-                        onCheckedChange = { voiceChangerVisible = it },
-                        modifier = Modifier.testTag("admin_voice_changer_switch")
-                    )
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
