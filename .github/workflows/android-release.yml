@@ -88,14 +88,51 @@ jobs:
 
       - name: Attach APK to GitHub Release
         if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'release'
-        uses: softprops/action-gh-release@v2
-        with:
-          files: app/build/outputs/apk/PiPhone.apk
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          REF_TAG: ${{ github.ref_name }}
+        run: |
+          TAG="${EVENT_TAG:-$REF_TAG}"
+          TAG="$(echo "$TAG" | xargs)"
+          if [ -z "$TAG" ]; then
+            echo "No release tag found."
+            exit 1
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" app/build/outputs/apk/PiPhone.apk --clobber
+          else
+            gh release create "$TAG" app/build/outputs/apk/PiPhone.apk \
+              --target "${{ github.sha }}" \
+              --title "Pi Phone $TAG" \
+              --generate-notes
+          fi
 
       - name: Publish GitHub Release from Workflow Dispatch
         if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ inputs.release_tag }}
-          generate_release_notes: true
-          files: app/build/outputs/apk/PiPhone.apk
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RAW_TAG: ${{ inputs.release_tag }}
+        run: |
+          CLEAN_INPUT="$(echo "$RAW_TAG" | xargs)"
+          # Git tags cannot contain spaces; extract trailing vX.Y.Z if present or replace spaces with '-'
+          TAG="$(echo "$CLEAN_INPUT" | grep -oE 'v[0-9]+(\.[0-9]+)*(-[A-Za-z0-9.]+)?$' || true)"
+          if [ -z "$TAG" ]; then
+            TAG="$(echo "$CLEAN_INPUT" | tr ' ' '-' | tr -cd 'A-Za-z0-9._-')"
+          fi
+          if [ -z "$TAG" ]; then
+            echo "Release tag is empty or invalid."
+            exit 1
+          fi
+          TITLE="$CLEAN_INPUT"
+          if [ "$TITLE" = "$TAG" ]; then
+            TITLE="Pi Phone $TAG"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" app/build/outputs/apk/PiPhone.apk --clobber
+          else
+            gh release create "$TAG" app/build/outputs/apk/PiPhone.apk \
+              --target "${{ github.sha }}" \
+              --title "$TITLE" \
+              --generate-notes
+          fi
