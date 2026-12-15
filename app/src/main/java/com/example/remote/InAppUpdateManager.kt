@@ -235,9 +235,14 @@ class InAppUpdateManager(context: Context) {
     fun cancelDownload() {
         downloadJob?.cancel()
         downloadJob = null
-        activeDownloadUrl = null
         pendingInstallAfterPermission = false
         _state.value = InAppUpdateState.Idle
+    }
+
+    fun retryLastUpdate() {
+        val url = activeDownloadUrl ?: return
+        val ver = (_state.value as? InAppUpdateState.Error)?.versionName ?: "Update"
+        startUpdate(url, ver)
     }
 
     fun resetError() {
@@ -429,5 +434,38 @@ class InAppUpdateManager(context: Context) {
             .header("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
             .build()
         return httpClient.newCall(confirmedReq).execute()
+    }
+
+    companion object {
+        fun isDirectInAppUpdateUrl(rawUrl: String): Boolean {
+            val trimmed = rawUrl.trim()
+            if (!trimmed.startsWith("http://", ignoreCase = true) &&
+                !trimmed.startsWith("https://", ignoreCase = true)
+            ) {
+                return false
+            }
+            val uri = Uri.parse(trimmed)
+            val host = uri.host.orEmpty().lowercase()
+            val path = uri.path.orEmpty()
+            if (path.endsWith(".apk", ignoreCase = true) ||
+                path.contains("/releases/download/", ignoreCase = true)
+            ) {
+                return true
+            }
+            if (host == "drive.google.com" || host == "drive.usercontent.google.com") {
+                val segments = uri.pathSegments.orEmpty()
+                val dIndex = segments.indexOf("d")
+                val hasDId = dIndex >= 0 && dIndex + 1 < segments.size && segments[dIndex + 1].isNotBlank()
+                val hasQueryId = !uri.getQueryParameter("id").isNullOrBlank()
+                if (hasDId || hasQueryId) return true
+            }
+            if (host == "github.com" || host == "www.github.com") {
+                val segments = uri.pathSegments.orEmpty()
+                if (segments.size >= 3 && segments[2].equals("releases", ignoreCase = true)) {
+                    return true
+                }
+            }
+            return false
+        }
     }
 }

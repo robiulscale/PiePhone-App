@@ -1802,6 +1802,10 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
         inAppUpdateManager.cancelDownload()
     }
 
+    fun retryInAppUpdate() {
+        inAppUpdateManager.retryLastUpdate()
+    }
+
     override fun onCleared() {
         networkReregisterJob?.cancel()
         reregisterJob?.cancel()

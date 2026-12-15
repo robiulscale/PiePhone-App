@@ -103,6 +103,7 @@ import androidx.navigation.compose.rememberNavController
 import com.example.BuildConfig
 import com.example.core.model.CallState
 import com.example.core.model.DeviceContact
+import com.example.remote.InAppUpdateManager
 import com.example.remote.InAppUpdateState
 import com.example.remote.ProFeature
 import com.example.remote.RemoteBannerPrefs
@@ -1040,6 +1041,7 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
 
                     latestNotice != null &&
                         latestNoticeToken != null &&
+                        inAppUpdateState is InAppUpdateState.Idle &&
                         !RemoteBannerPrefs.isNoticeWithinCooldown(dismissedNoticesMap, latestNoticeToken, bannerClockMs) -> {
                         val hasLink = latestNotice.actionUrl.startsWith("http")
                         CenterRemoteModalBanner(
@@ -1050,7 +1052,14 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                             primaryLabel = if (hasLink) "Update / Open" else null,
                             onPrimary = {
                                 if (hasLink) {
-                                    openUrlExternally(latestNotice.actionUrl)
+                                    if (InAppUpdateManager.isDirectInAppUpdateUrl(latestNotice.actionUrl)) {
+                                        viewModel.startInAppUpdate(
+                                            latestNotice.actionUrl,
+                                            cfg?.latestVersionName ?: BuildConfig.VERSION_NAME
+                                        )
+                                    } else {
+                                        openUrlExternally(latestNotice.actionUrl)
+                                    }
                                 }
                                 val now = System.currentTimeMillis()
                                 bannerClockMs = now
@@ -1078,6 +1087,7 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                     cfg != null &&
                         cfg.announcementEnabled &&
                         announcementSig != null &&
+                        inAppUpdateState is InAppUpdateState.Idle &&
                         !RemoteBannerPrefs.isWithinCooldown(announcementSig, dismissedAnnouncement, bannerClockMs) &&
                         (cfg.announcementTitle.isNotBlank() || cfg.announcementBody.isNotBlank()) -> {
                         val hasLink = cfg.announcementUrl.startsWith("http")
@@ -1089,7 +1099,14 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                             primaryLabel = if (hasLink) cfg.announcementActionLabel.ifBlank { "Open" } else null,
                             onPrimary = {
                                 if (hasLink) {
-                                    openUrlExternally(cfg.announcementUrl)
+                                    if (InAppUpdateManager.isDirectInAppUpdateUrl(cfg.announcementUrl)) {
+                                        viewModel.startInAppUpdate(
+                                            cfg.announcementUrl,
+                                            cfg.latestVersionName
+                                        )
+                                    } else {
+                                        openUrlExternally(cfg.announcementUrl)
+                                    }
                                 }
                                 val now = System.currentTimeMillis()
                                 bannerClockMs = now
@@ -1110,6 +1127,45 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                                 )
                             },
                             showAdminButton = isAdminOrPublisher,
+                            onOpenAdmin = { showAdminFromPaywall = true }
+                        )
+                    }
+
+                    inAppUpdateState !is InAppUpdateState.Idle -> {
+                        val updateState = inAppUpdateState
+                        val isDownloadingNow = updateState is InAppUpdateState.Resolving ||
+                            updateState is InAppUpdateState.Downloading
+                        val primaryLabel = when (updateState) {
+                            is InAppUpdateState.Resolving -> "Preparing…"
+                            is InAppUpdateState.Downloading ->
+                                updateState.progressPercent?.let { "Downloading $it%" } ?: "Downloading…"
+                            is InAppUpdateState.ReadyToInstall -> "Install"
+                            is InAppUpdateState.Error -> "Retry"
+                            InAppUpdateState.Idle -> null
+                        }
+                        CenterRemoteModalBanner(
+                            icon = Icons.Filled.SystemUpdate,
+                            badgeText = "In-App Update",
+                            title = "Pi Phone Update",
+                            body = "Downloading and installing directly inside Pi Phone.",
+                            primaryLabel = primaryLabel,
+                            primaryIcon = when (updateState) {
+                                is InAppUpdateState.ReadyToInstall -> Icons.Filled.SystemUpdate
+                                is InAppUpdateState.Error -> Icons.Filled.Refresh
+                                else -> Icons.Filled.Download
+                            },
+                            primaryEnabled = !isDownloadingNow,
+                            onPrimary = {
+                                when (updateState) {
+                                    is InAppUpdateState.ReadyToInstall -> viewModel.installDownloadedUpdate()
+                                    is InAppUpdateState.Error -> viewModel.retryInAppUpdate()
+                                    else -> Unit
+                                }
+                            },
+                            skipLabel = if (isDownloadingNow) "Cancel" else "Close",
+                            onSkip = { viewModel.cancelInAppUpdate() },
+                            inAppUpdateState = updateState,
+                            showAdminButton = false,
                             onOpenAdmin = { showAdminFromPaywall = true }
                         )
                     }
