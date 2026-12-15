@@ -305,7 +305,9 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
     private var portalAutoSyncAttempted = false
     private var lastPortalSyncAtMs: Long = 0L
     private var networkLostSinceStart = false
-    private var activeNetworkId: Network? = null
+    private var activeNetworkId: Network? = connectivityManager.activeNetwork
+    private var networkReregisterJob: Job? = null
+    private var reregisterJob: Job? = null
     private val simCallRecorder = SimCallRecorder()
     private val autoRecordedCallIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val autoRecordingInFlightIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
@@ -327,16 +329,41 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
             // Only re-register on genuine reconnect/network handoff, avoiding a startup race
             if (initialRegistrationTriggered && (networkLostSinceStart || (previous != null && previous != network))) {
                 networkLostSinceStart = false
-                reregisterAllAccounts()
+                scheduleNetworkReregister()
+            }
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            if (!hasInternet) return
+            val previous = activeNetworkId
+            if (previous != network) {
+                activeNetworkId = network
+                _isNetworkOnline.value = true
+                if (initialRegistrationTriggered) {
+                    networkLostSinceStart = false
+                    scheduleNetworkReregister()
+                }
             }
         }
 
         override fun onLost(network: Network) {
+            if (activeNetworkId == network) {
+                activeNetworkId = connectivityManager.activeNetwork
+            }
             val online = checkCurrentNetworkOnline()
             _isNetworkOnline.value = online
             if (!online) {
                 networkLostSinceStart = true
             }
+        }
+    }
+
+    private fun scheduleNetworkReregister() {
+        networkReregisterJob?.cancel()
+        networkReregisterJob = viewModelScope.launch {
+            delay(450L)
+            reregisterAllAccounts()
         }
     }
 
@@ -1280,7 +1307,8 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun reregisterAllAccounts() {
-        viewModelScope.launch {
+        reregisterJob?.cancel()
+        reregisterJob = viewModelScope.launch {
             val enabled = accounts.value.filter { it.isEnabled }
             if (enabled.isEmpty()) return@launch
             enabled.forEach { acc ->
@@ -1721,6 +1749,8 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     override fun onCleared() {
+        networkReregisterJob?.cancel()
+        reregisterJob?.cancel()
         audioHealthWatchdogJob?.cancel()
         incomingRingtonePlayer.stop()
         runCatching { connectivityManager.unregisterNetworkCallback(networkCallback) }

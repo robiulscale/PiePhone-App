@@ -1,6 +1,7 @@
 package com.example
 
 import android.app.Application
+import android.net.ConnectivityManager
 import com.example.audio.AudioRouteManager
 import com.example.audio.DtmfTonePlayer
 import com.example.audio.IncomingRingtonePlayer
@@ -67,7 +68,8 @@ class MySoftphoneApp : Application() {
             secretStore = secretStore,
             settingsDataStore = settingsDataStore
         )
-        sipEngine = KotlinSipEngine()
+        val connectivityManager = getSystemService(ConnectivityManager::class.java)
+        sipEngine = KotlinSipEngine(activeNetworkProvider = { connectivityManager?.activeNetwork })
         audioRouteManager = AudioRouteManager(this)
         dtmfTonePlayer = DtmfTonePlayer()
         incomingRingtonePlayer = IncomingRingtonePlayer(this)

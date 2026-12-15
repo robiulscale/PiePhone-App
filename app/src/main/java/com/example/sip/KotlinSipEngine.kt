@@ -1,6 +1,7 @@
 package com.example.sip
 
 import android.media.AudioDeviceInfo
+import android.net.Network
 import com.example.core.model.AccountRuntimeState
 import com.example.core.model.ActiveCallSession
 import com.example.core.model.CallDirection
@@ -41,6 +42,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLSocketFactory
@@ -52,7 +54,9 @@ import javax.net.ssl.SSLSocketFactory
  * DTMF, Hold/Resume, and SIP REFER Blind/Attended call transfer.
  * Never fabricates or simulates SIP responses.
  */
-class KotlinSipEngine : SipEngine {
+class KotlinSipEngine(
+    private val activeNetworkProvider: (() -> Network?)? = null
+) : SipEngine {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -105,6 +109,8 @@ class KotlinSipEngine : SipEngine {
         var triedRealmAsDomain = false
         var triedUserAtRealmOrigDomain = false
         var triedUserAtRealmRealmDomain = false
+        var bypassStun = false
+        val receivedRegisterResponse = AtomicBoolean(false)
 
         @Volatile
         var closed = false
@@ -161,6 +167,7 @@ class KotlinSipEngine : SipEngine {
 
     private val accountContexts = ConcurrentHashMap<Long, AccountTransportContext>()
     private val registrationLocks = ConcurrentHashMap<Long, Mutex>()
+    private val registerSupervisorJobs = ConcurrentHashMap<Long, Job>()
     private val activeCallContexts = ConcurrentHashMap<String, CallContext>()
 
     private fun lockForAccount(accountId: Long): Mutex =
@@ -178,6 +185,15 @@ class KotlinSipEngine : SipEngine {
     }
 
     override suspend fun registerAccount(account: SipAccount, password: String) = withContext(Dispatchers.IO) {
+        registerSupervisorJobs.remove(account.id)?.cancel()
+        var createdCtx: AccountTransportContext? = null
+        val proxyHostPort = account.outboundProxy.trim().ifBlank { "${account.domain}:${account.port}" }
+        val remoteHost = proxyHostPort.substringBefore(":")
+        val remotePort = proxyHostPort.substringAfter(":", account.port.toString()).toIntOrNull()
+            ?: account.port
+        val stunHost = account.stunServer.ifBlank { settings.defaultStunServer }
+        val activeNet = runCatching { activeNetworkProvider?.invoke() }.getOrNull()
+
         lockForAccount(account.id).withLock {
             if (!account.isEnabled) {
                 unregisterAccountLocked(account.id)
@@ -203,118 +219,300 @@ class KotlinSipEngine : SipEngine {
             accountContexts.remove(account.id)?.close()
             updateAccountState(account.id, RegistrationStatus.REGISTERING, "Resolving transport & NAT…")
 
-        val proxyHostPort = account.outboundProxy.trim().ifBlank { "${account.domain}:${account.port}" }
-        val remoteHost = proxyHostPort.substringBefore(":")
-        val remotePort = proxyHostPort.substringAfter(":", account.port.toString()).toIntOrNull()
-            ?: account.port
+            try {
+                createdCtx = openAccountContextLocked(
+                    account = account,
+                    password = password,
+                    remoteHost = remoteHost,
+                    remotePort = remotePort,
+                    stunHost = stunHost,
+                    useStun = stunHost.isNotBlank(),
+                    activeNet = activeNet
+                )
+            } catch (ex: Exception) {
+                updateAccountState(
+                    account.id,
+                    RegistrationStatus.FAILED,
+                    "Transport error: ${ex.message ?: ex.javaClass.simpleName}"
+                )
+                logSip(
+                    "ERR",
+                    account.accountName,
+                    "Connect failed to $remoteHost:$remotePort",
+                    ex.stackTraceToString().take(800)
+                )
+            }
+        }
 
-        val stunHost = account.stunServer.ifBlank { settings.defaultStunServer }
-
-        try {
-            var discoveredEndpoint = StunClient.StunEndpoint(
-                StunClient.resolveLocalIpv4Address() ?: "127.0.0.1",
-                account.port,
-                false
+        val initialCtx = createdCtx ?: return@withContext
+        val supervisorJob = scope.launch {
+            superviseRegistration(
+                initialCtx = initialCtx,
+                remoteHost = remoteHost,
+                remotePort = remotePort,
+                activeNet = activeNet
             )
-            val ctx = when (account.transport) {
-                SipTransport.UDP -> {
-                    val sock = DatagramSocket()
-                    sock.soTimeout = 0
-                    discoveredEndpoint = StunClient.discoverMappedAddressOnSocket(sock, stunHost)
-                    val publicIp = if (discoveredEndpoint.isReflexive) {
-                        discoveredEndpoint.ip
-                    } else {
-                        StunClient.resolveLocalIpv4Address() ?: "127.0.0.1"
-                    }
-                    val mappedPort = if (discoveredEndpoint.isReflexive) discoveredEndpoint.port else sock.localPort
-                    AccountTransportContext(
-                        account = account,
-                        password = password,
-                        localIp = publicIp,
-                        localPort = mappedPort,
-                        remoteHost = remoteHost,
-                        remotePort = remotePort
-                    ).apply { udpSocket = sock }
+        }
+        registerSupervisorJobs[account.id] = supervisorJob
+    }
+
+    private suspend fun openAccountContextLocked(
+        account: SipAccount,
+        password: String,
+        remoteHost: String,
+        remotePort: Int,
+        stunHost: String,
+        useStun: Boolean,
+        activeNet: Network?
+    ): AccountTransportContext {
+        val outboundLocalIp = StunClient.resolveLocalIpv4ForTarget(remoteHost, remotePort, activeNet)
+            ?: "127.0.0.1"
+        val ctx = when (account.transport) {
+            SipTransport.UDP -> {
+                val sock = DatagramSocket()
+                sock.soTimeout = 0
+                if (activeNet != null) {
+                    runCatching { activeNet.bindSocket(sock) }
                 }
-                SipTransport.TCP -> {
-                    val sock = Socket()
-                    sock.connect(InetSocketAddress(remoteHost, remotePort), 7000)
-                    val localIp = sock.localAddress?.hostAddress ?: discoveredEndpoint.ip
-                    AccountTransportContext(
-                        account = account,
-                        password = password,
-                        localIp = localIp,
-                        localPort = sock.localPort,
-                        remoteHost = remoteHost,
-                        remotePort = remotePort
-                    ).apply {
-                        tcpSocket = sock
-                        tcpOutput = sock.getOutputStream()
-                    }
+                val discoveredEndpoint = if (useStun && stunHost.isNotBlank()) {
+                    StunClient.discoverMappedAddressOnSocket(
+                        sock = sock,
+                        stunServerSpec = stunHost,
+                        timeoutMs = 1500,
+                        fallbackLocalIp = outboundLocalIp
+                    )
+                } else {
+                    StunClient.StunEndpoint(outboundLocalIp, sock.localPort, false)
                 }
-                SipTransport.TLS -> {
-                    val factory = SSLSocketFactory.getDefault()
-                    val sock = factory.createSocket()
-                    sock.connect(InetSocketAddress(remoteHost, remotePort), 8000)
-                    val localIp = sock.localAddress?.hostAddress ?: discoveredEndpoint.ip
-                    AccountTransportContext(
-                        account = account,
-                        password = password,
-                        localIp = localIp,
-                        localPort = sock.localPort,
-                        remoteHost = remoteHost,
-                        remotePort = remotePort
-                    ).apply {
-                        tcpSocket = sock
-                        tcpOutput = sock.getOutputStream()
-                    }
+                val advertisedIp = if (discoveredEndpoint.isReflexive) {
+                    discoveredEndpoint.ip
+                } else {
+                    outboundLocalIp
+                }
+                val advertisedPort = if (discoveredEndpoint.isReflexive && discoveredEndpoint.port > 0) {
+                    discoveredEndpoint.port
+                } else {
+                    sock.localPort
+                }
+                AccountTransportContext(
+                    account = account,
+                    password = password,
+                    localIp = advertisedIp,
+                    localPort = advertisedPort,
+                    remoteHost = remoteHost,
+                    remotePort = remotePort
+                ).apply {
+                    udpSocket = sock
+                    bypassStun = !useStun || !discoveredEndpoint.isReflexive
                 }
             }
+            SipTransport.TCP -> {
+                val sock = Socket()
+                if (activeNet != null) {
+                    runCatching { activeNet.bindSocket(sock) }
+                }
+                sock.connect(InetSocketAddress(remoteHost, remotePort), 7000)
+                val localIp = sock.localAddress?.hostAddress ?: outboundLocalIp
+                AccountTransportContext(
+                    account = account,
+                    password = password,
+                    localIp = localIp,
+                    localPort = sock.localPort,
+                    remoteHost = remoteHost,
+                    remotePort = remotePort
+                ).apply {
+                    tcpSocket = sock
+                    tcpOutput = sock.getOutputStream()
+                }
+            }
+            SipTransport.TLS -> {
+                val factory = SSLSocketFactory.getDefault()
+                val sock = factory.createSocket()
+                if (activeNet != null) {
+                    runCatching { activeNet.bindSocket(sock) }
+                }
+                sock.connect(InetSocketAddress(remoteHost, remotePort), 8000)
+                val localIp = sock.localAddress?.hostAddress ?: outboundLocalIp
+                AccountTransportContext(
+                    account = account,
+                    password = password,
+                    localIp = localIp,
+                    localPort = sock.localPort,
+                    remoteHost = remoteHost,
+                    remotePort = remotePort
+                ).apply {
+                    tcpSocket = sock
+                    tcpOutput = sock.getOutputStream()
+                }
+            }
+        }
 
-            accountContexts[account.id] = ctx
-            updateAccountState(
-                account.id,
-                RegistrationStatus.REGISTERING,
-                "Sending REGISTER to $remoteHost:$remotePort (${account.transport.label})",
-                publicEndpoint = "${ctx.localIp}:${ctx.localPort}"
+        accountContexts[account.id] = ctx
+        val modeSuffix = if (account.transport == SipTransport.UDP && ctx.bypassStun) " • LAN/rport" else ""
+        updateAccountState(
+            account.id,
+            RegistrationStatus.REGISTERING,
+            "Sending REGISTER to $remoteHost:$remotePort (${account.transport.label}$modeSuffix)",
+            publicEndpoint = "${ctx.localIp}:${ctx.localPort}"
+        )
+
+        startReaderLoop(ctx)
+        startKeepAliveLoop(ctx)
+
+        val regMsg = SipMessageCodec.buildRegister(
+            account = account,
+            localIp = ctx.localIp,
+            localPort = ctx.localPort,
+            callId = ctx.regCallId,
+            cseq = ctx.cseq.getAndIncrement(),
+            fromTag = ctx.regFromTag,
+            expiresSec = account.registrationExpirySec
+        )
+        ctx.sendRaw(regMsg, "REGISTER ${account.aorUri}")
+        return ctx
+    }
+
+    private suspend fun waitForRegisterReply(ctx: AccountTransportContext, waitMs: Long): Boolean {
+        val stepMs = 100L
+        var waited = 0L
+        while (waited < waitMs) {
+            if (ctx.closed || ctx.receivedRegisterResponse.get()) {
+                return ctx.receivedRegisterResponse.get()
+            }
+            delay(stepMs)
+            waited += stepMs
+        }
+        return ctx.receivedRegisterResponse.get()
+    }
+
+    private suspend fun superviseRegistration(
+        initialCtx: AccountTransportContext,
+        remoteHost: String,
+        remotePort: Int,
+        activeNet: Network?
+    ) {
+        val accountId = initialCtx.account.id
+        if (initialCtx.account.transport != SipTransport.UDP) {
+            if (!waitForRegisterReply(initialCtx, 8000L) &&
+                !initialCtx.closed &&
+                accountContexts[accountId] === initialCtx
+            ) {
+                updateAccountState(
+                    accountId,
+                    RegistrationStatus.FAILED,
+                    "No response from $remoteHost:$remotePort (${initialCtx.account.transport.label} timeout)"
+                )
+            }
+            return
+        }
+
+        // Attempt 1 already sent -> wait briefly, then retransmit once on the initial socket
+        if (waitForRegisterReply(initialCtx, 1200L)) return
+        if (initialCtx.closed || accountContexts[accountId] !== initialCtx) return
+
+        runCatching {
+            val retryMsg = SipMessageCodec.buildRegister(
+                account = initialCtx.account,
+                localIp = initialCtx.localIp,
+                localPort = initialCtx.localPort,
+                callId = initialCtx.regCallId,
+                cseq = initialCtx.cseq.getAndIncrement(),
+                fromTag = initialCtx.regFromTag,
+                expiresSec = initialCtx.account.registrationExpirySec
             )
+            initialCtx.sendRaw(retryMsg, "REGISTER retry #1 (${initialCtx.account.aorUri})")
+        }
+        if (waitForRegisterReply(initialCtx, 1500L)) return
+        if (initialCtx.closed || accountContexts[accountId] !== initialCtx) return
 
-            startReaderLoop(ctx)
-            startKeepAliveLoop(ctx)
+        // Phase 2: Open a fresh UDP socket WITHOUT STUN (local Wi-Fi/LAN IP + ;rport)
+        // Fixes Wi-Fi routers with Symmetric NAT or SIP ALG that break when Via advertises STUN WAN IP/port.
+        logSip(
+            "TX",
+            initialCtx.account.accountName,
+            "No UDP reply with STUN/first socket; switching to clean local IP + rport fallback",
+            "Target=$remoteHost:$remotePort"
+        )
+        var fallbackCtx: AccountTransportContext? = null
+        lockForAccount(accountId).withLock {
+            if (initialCtx.closed ||
+                initialCtx.receivedRegisterResponse.get() ||
+                accountContexts[accountId] !== initialCtx
+            ) {
+                return@withLock
+            }
+            val savedAccount = initialCtx.account.copy(domain = initialCtx.originalDomain)
+            val savedPassword = initialCtx.password
+            initialCtx.close()
+            accountContexts.remove(accountId)
 
-            val regMsg = SipMessageCodec.buildRegister(
-                account = account,
-                localIp = ctx.localIp,
-                localPort = ctx.localPort,
-                callId = ctx.regCallId,
-                cseq = ctx.cseq.getAndIncrement(),
-                fromTag = ctx.regFromTag,
-                expiresSec = account.registrationExpirySec
-            )
-            ctx.sendRaw(regMsg, "REGISTER ${account.aorUri}")
-        } catch (ex: Exception) {
+            runCatching {
+                fallbackCtx = openAccountContextLocked(
+                    account = savedAccount,
+                    password = savedPassword,
+                    remoteHost = remoteHost,
+                    remotePort = remotePort,
+                    stunHost = "",
+                    useStun = false,
+                    activeNet = activeNet
+                )
+            }.onFailure { err ->
+                updateAccountState(
+                    accountId,
+                    RegistrationStatus.FAILED,
+                    "UDP fallback error: ${err.message ?: err.javaClass.simpleName}"
+                )
+            }
+        }
+
+        val activeFallback = fallbackCtx ?: return
+        val retryDelays = longArrayOf(1500L, 2000L, 2500L)
+        for (idx in retryDelays.indices) {
+            if (waitForRegisterReply(activeFallback, retryDelays[idx])) return
+            if (activeFallback.closed || accountContexts[accountId] !== activeFallback) return
+            if (idx < retryDelays.lastIndex) {
+                runCatching {
+                    val msg = SipMessageCodec.buildRegister(
+                        account = activeFallback.account,
+                        localIp = activeFallback.localIp,
+                        localPort = activeFallback.localPort,
+                        callId = activeFallback.regCallId,
+                        cseq = activeFallback.cseq.getAndIncrement(),
+                        fromTag = activeFallback.regFromTag,
+                        expiresSec = activeFallback.account.registrationExpirySec
+                    )
+                    activeFallback.sendRaw(msg, "REGISTER LAN+rport retry #${idx + 1}")
+                }
+            }
+        }
+
+        if (!activeFallback.closed &&
+            !activeFallback.receivedRegisterResponse.get() &&
+            accountContexts[accountId] === activeFallback
+        ) {
             updateAccountState(
-                account.id,
+                accountId,
                 RegistrationStatus.FAILED,
-                "Transport error: ${ex.message ?: ex.javaClass.simpleName}"
+                "No reply from $remoteHost:$remotePort (UDP). Wi-Fi router SIP ALG or ISP may block UDP — try clearing STUN or switching to TCP."
             )
             logSip(
                 "ERR",
-                account.accountName,
-                "Connect failed to $remoteHost:$remotePort",
-                ex.stackTraceToString().take(800)
+                activeFallback.account.accountName,
+                "REGISTER timed out (UDP)",
+                "No reply received from $remoteHost:$remotePort across STUN and LAN+rport modes."
             )
-        }
         }
     }
 
     override suspend fun unregisterAccount(accountId: Long) = withContext(Dispatchers.IO) {
+        registerSupervisorJobs.remove(accountId)?.cancel()
         lockForAccount(accountId).withLock {
             unregisterAccountLocked(accountId)
         }
     }
 
     private fun unregisterAccountLocked(accountId: Long) {
+        registerSupervisorJobs.remove(accountId)?.cancel()
         val ctx = accountContexts.remove(accountId)
         if (ctx != null) {
             runCatching {
@@ -385,9 +583,10 @@ class KotlinSipEngine : SipEngine {
         ).apply {
             currentPreferredDevice?.let { setPreferredOutputDevice(it) }
         }
+        runCatching { activeNetworkProvider?.invoke()?.bindSocket(rtp.rawSocket) }
         val stunHost = effectiveAccount.stunServer.ifBlank { settings.defaultStunServer }
-        val rtpMapped = if (effectiveAccount.transport == SipTransport.UDP && stunHost.isNotBlank()) {
-            StunClient.discoverMappedAddressOnSocket(rtp.rawSocket, stunHost, timeoutMs = 750)
+        val rtpMapped = if (!ctx.bypassStun && effectiveAccount.transport == SipTransport.UDP && stunHost.isNotBlank()) {
+            StunClient.discoverMappedAddressOnSocket(rtp.rawSocket, stunHost, timeoutMs = 750, fallbackLocalIp = ctx.localIp)
         } else {
             null
         }
@@ -472,9 +671,10 @@ class KotlinSipEngine : SipEngine {
         ).apply {
             currentPreferredDevice?.let { setPreferredOutputDevice(it) }
         }
+        runCatching { activeNetworkProvider?.invoke()?.bindSocket(rtp.rawSocket) }
         val stunHost = accountCtx.account.stunServer.ifBlank { settings.defaultStunServer }
-        val rtpMapped = if (accountCtx.account.transport == SipTransport.UDP && stunHost.isNotBlank()) {
-            StunClient.discoverMappedAddressOnSocket(rtp.rawSocket, stunHost, timeoutMs = 650)
+        val rtpMapped = if (!accountCtx.bypassStun && accountCtx.account.transport == SipTransport.UDP && stunHost.isNotBlank()) {
+            StunClient.discoverMappedAddressOnSocket(rtp.rawSocket, stunHost, timeoutMs = 650, fallbackLocalIp = accountCtx.localIp)
         } else {
             null
         }
@@ -799,6 +999,8 @@ class KotlinSipEngine : SipEngine {
     }
 
     override fun shutdown() {
+        registerSupervisorJobs.values.forEach { it.cancel() }
+        registerSupervisorJobs.clear()
         activeCallContexts.values.forEach { it.rtpSession?.stop() }
         activeCallContexts.clear()
         accountContexts.values.forEach { it.close() }
@@ -923,6 +1125,18 @@ class KotlinSipEngine : SipEngine {
         logSip("RX", ctx.account.accountName, "${resp.statusCode} ${resp.reasonPhrase} ($method)", resp.raw)
 
         if (method == "REGISTER") {
+            ctx.receivedRegisterResponse.set(true)
+            registerSupervisorJobs.remove(ctx.account.id)?.cancel()
+
+            // Sync reflexive NAT IP/port from server Via received/rport when using UDP
+            if (ctx.account.transport == SipTransport.UDP) {
+                val via = resp.header("Via").orEmpty()
+                val receivedIp = Regex("""received=([0-9a-fA-F.:]+)""").find(via)?.groupValues?.getOrNull(1)
+                val rportVal = Regex("""rport=(\d+)""").find(via)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                if (!receivedIp.isNullOrBlank()) ctx.localIp = receivedIp
+                if (rportVal != null && rportVal > 0) ctx.localPort = rportVal
+            }
+
             extractBalanceFromMessage(resp, ctx.account.balanceCurrency)?.let { bal ->
                 updateAccountBalance(ctx.account.id, bal)
             }
@@ -937,14 +1151,6 @@ class KotlinSipEngine : SipEngine {
                     )
                 }
                 401, 407 -> {
-                    // Sync reflexive NAT IP/port from server Via received/rport when using UDP
-                    if (ctx.account.transport == SipTransport.UDP) {
-                        val via = resp.header("Via").orEmpty()
-                        val receivedIp = Regex("""received=([0-9a-fA-F.:]+)""").find(via)?.groupValues?.getOrNull(1)
-                        val rportVal = Regex("""rport=(\d+)""").find(via)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                        if (!receivedIp.isNullOrBlank()) ctx.localIp = receivedIp
-                        if (rportVal != null && rportVal > 0) ctx.localPort = rportVal
-                    }
 
                     val challenge = SipMessageCodec.parseChallenge(resp)
                     if (challenge != null && challenge.stale) {

@@ -1,5 +1,6 @@
 package com.example.sip
 
+import android.net.Network
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.DatagramPacket
@@ -40,7 +41,7 @@ object StunClient {
         runCatching {
             val socket = if (localPort > 0) DatagramSocket(localPort) else DatagramSocket()
             socket.use { sock ->
-                discoverMappedAddressOnSocket(sock, stunServerSpec, timeoutMs)
+                discoverMappedAddressOnSocket(sock, stunServerSpec, timeoutMs, localIp)
             }
         }.getOrElse {
             StunEndpoint(localIp, if (localPort > 0) localPort else 5060, false)
@@ -50,9 +51,12 @@ object StunClient {
     suspend fun discoverMappedAddressOnSocket(
         sock: DatagramSocket,
         stunServerSpec: String,
-        timeoutMs: Int = 2000
+        timeoutMs: Int = 2000,
+        fallbackLocalIp: String? = null
     ): StunEndpoint = withContext(Dispatchers.IO) {
-        val localIp = resolveLocalIpv4Address() ?: "127.0.0.1"
+        val localIp = fallbackLocalIp?.takeIf { it.isNotBlank() }
+            ?: resolveLocalIpv4Address()
+            ?: "127.0.0.1"
         val trimmed = stunServerSpec.trim()
         if (trimmed.isBlank()) {
             return@withContext StunEndpoint(localIp, sock.localPort, false)
@@ -148,13 +152,41 @@ object StunClient {
         return fallback
     }
 
+    /**
+     * Queries the kernel routing table (via a temporary connected UDP socket, sending no packets)
+     * so we pick the actual outgoing interface IPv4 (e.g. Wi-Fi wlan0 vs cellular rmnet) for remoteHost.
+     */
+    fun resolveLocalIpv4ForTarget(
+        remoteHost: String,
+        remotePort: Int,
+        network: Network? = null
+    ): String? {
+        val probed = runCatching {
+            val probe = DatagramSocket()
+            probe.use { sock ->
+                if (network != null) {
+                    runCatching { network.bindSocket(sock) }
+                }
+                val addr = InetAddress.getByName(remoteHost)
+                sock.connect(addr, remotePort.coerceIn(1, 65535))
+                val local = sock.localAddress
+                if (local is Inet4Address && !local.isLoopbackAddress && !local.isAnyLocalAddress) {
+                    local.hostAddress
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+        return probed ?: resolveLocalIpv4Address()
+    }
+
     fun resolveLocalIpv4Address(): String? {
         return runCatching {
             val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
             interfaces
                 .filter { it.isUp && !it.isLoopback }
                 .flatMap { it.inetAddresses.toList() }
-                .firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
+                .firstOrNull { it is Inet4Address && !it.isLoopbackAddress && !it.isAnyLocalAddress }
                 ?.hostAddress
         }.getOrNull()
     }
