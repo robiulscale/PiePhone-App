@@ -171,6 +171,7 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
     val deviceInstallId by viewModel.deviceInstallId.collectAsStateWithLifecycle()
     val inAppUpdateState by viewModel.inAppUpdateState.collectAsStateWithLifecycle()
     val pendingInAppUpdateTrigger by viewModel.pendingInAppUpdateTrigger.collectAsStateWithLifecycle()
+    val pendingInAppUpdateUrl by viewModel.pendingInAppUpdateUrl.collectAsStateWithLifecycle()
 
     val isFullAppLocked = remember(remoteConfig, hasProAccess) {
         remoteConfig.isFeatureLocked(ProFeature.FULL_APP, hasProAccess)
@@ -492,15 +493,23 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
             }
         }
 
-        LaunchedEffect(pendingInAppUpdateTrigger, remoteConfig) {
+        LaunchedEffect(pendingInAppUpdateTrigger, pendingInAppUpdateUrl, remoteConfig) {
             val cfg = remoteConfig
-            if (pendingInAppUpdateTrigger &&
-                cfg != null &&
-                cfg.latestVersionCode > BuildConfig.VERSION_CODE &&
-                cfg.updateUrl.startsWith("http", ignoreCase = true)
-            ) {
-                viewModel.consumeInAppUpdateTrigger()
-                viewModel.startInAppUpdate(cfg.updateUrl, cfg.latestVersionName)
+            if (pendingInAppUpdateTrigger) {
+                val directUrl = pendingInAppUpdateUrl
+                if (!directUrl.isNullOrBlank() && directUrl.startsWith("http", ignoreCase = true)) {
+                    viewModel.consumeInAppUpdateTrigger()
+                    viewModel.startInAppUpdate(
+                        directUrl,
+                        cfg?.latestVersionName ?: BuildConfig.VERSION_NAME
+                    )
+                } else if (cfg != null &&
+                    cfg.latestVersionCode > BuildConfig.VERSION_CODE &&
+                    cfg.updateUrl.startsWith("http", ignoreCase = true)
+                ) {
+                    viewModel.consumeInAppUpdateTrigger()
+                    viewModel.startInAppUpdate(cfg.updateUrl, cfg.latestVersionName)
+                }
             }
         }
 

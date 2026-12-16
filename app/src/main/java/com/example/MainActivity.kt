@@ -90,8 +90,10 @@ class MainActivity : ComponentActivity() {
             viewModel.onRecentsViewed()
         }
         if (intent?.getBooleanExtra(BroadcastNotificationHelper.EXTRA_START_IN_APP_UPDATE, false) == true) {
+            val directUrl = intent.getStringExtra(BroadcastNotificationHelper.EXTRA_IN_APP_UPDATE_URL)
             intent.removeExtra(BroadcastNotificationHelper.EXTRA_START_IN_APP_UPDATE)
-            viewModel.requestInAppUpdateFromNotification()
+            intent.removeExtra(BroadcastNotificationHelper.EXTRA_IN_APP_UPDATE_URL)
+            viewModel.requestInAppUpdateFromNotification(directUrl)
         }
         val data = intent?.data ?: return
         if (data.scheme.equals("tel", ignoreCase = true)) {

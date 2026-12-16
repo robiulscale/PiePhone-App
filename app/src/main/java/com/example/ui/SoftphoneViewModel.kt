@@ -213,6 +213,9 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
     private val _pendingInAppUpdateTrigger = MutableStateFlow(false)
     val pendingInAppUpdateTrigger: StateFlow<Boolean> = _pendingInAppUpdateTrigger.asStateFlow()
 
+    private val _pendingInAppUpdateUrl = MutableStateFlow<String?>(null)
+    val pendingInAppUpdateUrl: StateFlow<String?> = _pendingInAppUpdateUrl.asStateFlow()
+
     val unreadMissedCount: StateFlow<Int> = MissedCallNotificationHelper.unreadCount
 
     val remoteConfig: StateFlow<RemoteAppConfig?> = (
@@ -1778,12 +1781,14 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
             .trim()
     }
 
-    fun requestInAppUpdateFromNotification() {
+    fun requestInAppUpdateFromNotification(directUrl: String? = null) {
+        _pendingInAppUpdateUrl.value = directUrl?.trim()?.takeIf { it.isNotEmpty() }
         _pendingInAppUpdateTrigger.value = true
     }
 
     fun consumeInAppUpdateTrigger() {
         _pendingInAppUpdateTrigger.value = false
+        _pendingInAppUpdateUrl.value = null
     }
 
     fun startInAppUpdate(url: String, versionName: String) {

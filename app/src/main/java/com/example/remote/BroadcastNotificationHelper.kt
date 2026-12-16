@@ -20,6 +20,7 @@ import com.google.firebase.auth.auth
 object BroadcastNotificationHelper {
 
     const val EXTRA_START_IN_APP_UPDATE = "com.example.START_IN_APP_UPDATE"
+    const val EXTRA_IN_APP_UPDATE_URL = "com.example.IN_APP_UPDATE_URL"
     private const val CHANNEL_ID = "piphone_updates_notices"
     private const val PREFS_NAME = "piphone_remote_sync_prefs"
     private const val KEY_NOTIFIED_NOTICE_IDS = "notified_notice_ids"
@@ -135,11 +136,16 @@ object BroadcastNotificationHelper {
             if (!granted) return
         }
 
+        val isDirectUpdateLink = InAppUpdateManager.isDirectInAppUpdateUrl(actionUrl)
+        val openInAppUpdater = (isUpdateNotification || isDirectUpdateLink) &&
+            (actionUrl.startsWith("https://", ignoreCase = true) || actionUrl.startsWith("http://", ignoreCase = true))
+
         ensureChannel(context)
         val openAppIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            if (isUpdateNotification) {
+            if (openInAppUpdater) {
                 putExtra(EXTRA_START_IN_APP_UPDATE, true)
+                putExtra(EXTRA_IN_APP_UPDATE_URL, actionUrl)
             }
         }
         val contentPending = PendingIntent.getActivity(
@@ -160,10 +166,11 @@ object BroadcastNotificationHelper {
             .setAutoCancel(true)
             .setContentIntent(contentPending)
 
-        if (isUpdateNotification && (actionUrl.startsWith("https://") || actionUrl.startsWith("http://"))) {
+        if (openInAppUpdater) {
             val inAppUpdateIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 putExtra(EXTRA_START_IN_APP_UPDATE, true)
+                putExtra(EXTRA_IN_APP_UPDATE_URL, actionUrl)
             }
             val inAppPending = PendingIntent.getActivity(
                 context,
@@ -171,7 +178,7 @@ object BroadcastNotificationHelper {
                 inAppUpdateIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            builder.addAction(0, "Update Now", inAppPending)
+            builder.addAction(0, if (isUpdateNotification) "Update Now" else "Update / Open", inAppPending)
         } else if (actionUrl.startsWith("https://") || actionUrl.startsWith("http://")) {
             val urlIntent = Intent(Intent.ACTION_VIEW, Uri.parse(actionUrl)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
