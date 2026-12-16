@@ -319,6 +319,66 @@ class AdminPanelViewModel(
         }
     }
 
+    fun saveNoticeAndMaintenanceSettings(
+        announcementEnabled: Boolean,
+        announcementTitle: String,
+        announcementBody: String,
+        announcementUrl: String,
+        announcementActionLabel: String,
+        maintenanceEnabled: Boolean,
+        maintenanceMessage: String
+    ) {
+        if (currentUserId.isBlank()) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            val current = (configState.value as? RemoteUiState.Success)?.data ?: RemoteAppConfig()
+            val updated = current.copy(
+                announcementEnabled = announcementEnabled,
+                announcementTitle = announcementTitle.trim(),
+                announcementBody = announcementBody.trim(),
+                announcementUrl = announcementUrl.trim(),
+                announcementActionLabel = announcementActionLabel.trim().ifBlank { "Open" },
+                maintenanceEnabled = maintenanceEnabled,
+                maintenanceMessage = maintenanceMessage.trim()
+            )
+            val result = repository.saveGlobalConfigModel(updated)
+            _isSaving.value = false
+            result.onSuccess {
+                _statusMessage.value = "Announcement & maintenance settings saved across all phones."
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: "Failed to save announcement & maintenance settings."
+            }
+        }
+    }
+
+    fun saveFeatureVisibilitySettings(
+        portalUrl: String,
+        balanceCheckerVisible: Boolean,
+        voiceChangerVisible: Boolean,
+        developerSectionVisible: Boolean,
+        developerSectionTitle: String
+    ) {
+        if (currentUserId.isBlank()) return
+        viewModelScope.launch {
+            _isSaving.value = true
+            val current = (configState.value as? RemoteUiState.Success)?.data ?: RemoteAppConfig()
+            val updated = current.copy(
+                portalUrl = portalUrl.trim().ifBlank { "https://amarip.net" },
+                balanceCheckerVisible = balanceCheckerVisible,
+                voiceChangerVisible = voiceChangerVisible,
+                developerSectionVisible = developerSectionVisible,
+                developerSectionTitle = developerSectionTitle.trim().ifBlank { "Developer" }
+            )
+            val result = repository.saveGlobalConfigModel(updated)
+            _isSaving.value = false
+            result.onSuccess {
+                _statusMessage.value = "App features & section visibility updated on all phones."
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: "Failed to save feature & visibility settings."
+            }
+        }
+    }
+
     fun createLicense(licenseKey: String, label: String, onCreated: () -> Unit) {
         if (currentUserId.isBlank()) return
         viewModelScope.launch {

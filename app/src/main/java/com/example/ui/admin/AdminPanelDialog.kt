@@ -34,10 +34,10 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.PlayCircle
-import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -437,18 +437,24 @@ private fun AdminConsoleBody(
             Tab(
                 selected = selectedTab == 1,
                 onClick = { selectedTab = 1 },
-                text = { Text("Update & App", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                text = { Text("App Update", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 icon = { Icon(Icons.Filled.SystemUpdate, contentDescription = null) }
             )
             Tab(
                 selected = selectedTab == 2,
                 onClick = { selectedTab = 2 },
-                text = { Text("Paid / Pro", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                icon = { Icon(Icons.Filled.Lock, contentDescription = null) }
+                text = { Text("Features", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                icon = { Icon(Icons.Filled.Tune, contentDescription = null) }
             )
             Tab(
                 selected = selectedTab == 3,
                 onClick = { selectedTab = 3 },
+                text = { Text("Paid / Pro", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                icon = { Icon(Icons.Filled.Lock, contentDescription = null) }
+            )
+            Tab(
+                selected = selectedTab == 4,
+                onClick = { selectedTab = 4 },
                 text = { Text("Social Links", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 icon = { Icon(Icons.Filled.Link, contentDescription = null) }
             )
@@ -458,6 +464,7 @@ private fun AdminConsoleBody(
 
         when (selectedTab) {
             0 -> BroadcastNoticesTab(
+                configState = configState,
                 noticesState = noticesState,
                 isSaving = isSaving,
                 onSendNotice = { title, body, url, urgent, clearInputs ->
@@ -467,10 +474,21 @@ private fun AdminConsoleBody(
                     viewModel.updateNotice(id, title, body, url, urgent, done)
                 },
                 onTogglePublished = { viewModel.toggleNoticePublished(it) },
-                onDeleteNotice = { viewModel.deleteNotice(it.id) }
+                onDeleteNotice = { viewModel.deleteNotice(it.id) },
+                onSaveNoticeAndMaintenance = { annOn, annTitle, annBody, annUrl, annLabel, maintOn, maintMsg ->
+                    viewModel.saveNoticeAndMaintenanceSettings(
+                        announcementEnabled = annOn,
+                        announcementTitle = annTitle,
+                        announcementBody = annBody,
+                        announcementUrl = annUrl,
+                        announcementActionLabel = annLabel,
+                        maintenanceEnabled = maintOn,
+                        maintenanceMessage = maintMsg
+                    )
+                }
             )
 
-            1 -> RemoteConfigTab(
+            1 -> AppUpdatesTab(
                 configState = configState,
                 updateReleasesState = updateReleasesState,
                 isSaving = isSaving,
@@ -504,47 +522,27 @@ private fun AdminConsoleBody(
                     RemoteBannerPrefs.setPublisherDevice(context, true)
                     viewModel.toggleUpdateReleaseActive(it)
                 },
-                onDeleteUpdate = { viewModel.deleteUpdateRelease(it) },
+                onDeleteUpdate = { viewModel.deleteUpdateRelease(it) }
+            )
+
+            2 -> FeatureVisibilityTab(
+                configState = configState,
+                isSaving = isSaving,
                 onToggleVoiceChanger = { enabled ->
                     viewModel.setVoiceChangerVisible(enabled)
                 },
-                onSaveAppSettings = { annOn, annTitle, annBody, annUrl, annLabel, maintOn, maintMsg, portalUrl, balVisible, voiceChangerOn, devVisible, devTitle ->
-                    val current = (configState as? RemoteUiState.Success)?.data
-                    viewModel.saveConfig(
-                        latestVersionCode = current?.latestVersionCode ?: 1L,
-                        latestVersionName = current?.latestVersionName ?: BuildConfig.VERSION_NAME,
-                        forceUpdate = current?.forceUpdate ?: false,
-                        updateTitle = current?.updateTitle.orEmpty(),
-                        updateMessage = current?.updateMessage.orEmpty(),
-                        updateUrl = current?.updateUrl.orEmpty(),
-                        announcementEnabled = annOn,
-                        announcementTitle = annTitle,
-                        announcementBody = annBody,
-                        announcementUrl = annUrl,
-                        announcementActionLabel = annLabel,
-                        maintenanceEnabled = maintOn,
-                        maintenanceMessage = maintMsg,
+                onSaveFeatureSettings = { portalUrl, balVisible, voiceChangerOn, devVisible, devTitle ->
+                    viewModel.saveFeatureVisibilitySettings(
                         portalUrl = portalUrl,
                         balanceCheckerVisible = balVisible,
                         voiceChangerVisible = voiceChangerOn,
                         developerSectionVisible = devVisible,
-                        developerSectionTitle = devTitle,
-                        useCustomSocialLinks = current?.useCustomSocialLinks ?: false,
-                        paidModeEnabled = current?.paidModeEnabled ?: false,
-                        paidLockFullApp = current?.paidLockFullApp ?: false,
-                        paidLockSipCalls = current?.paidLockSipCalls ?: false,
-                        paidLockVideoCalls = current?.paidLockVideoCalls ?: true,
-                        paidLockRecording = current?.paidLockRecording ?: true,
-                        paidLockBalancePortal = current?.paidLockBalancePortal ?: false,
-                        paidTitle = current?.paidTitle ?: RemoteAppConfig.DEFAULT_PAID_TITLE,
-                        paidMessage = current?.paidMessage ?: RemoteAppConfig.DEFAULT_PAID_MESSAGE,
-                        paidPriceLabel = current?.paidPriceLabel.orEmpty(),
-                        paidContactUrl = current?.paidContactUrl.orEmpty()
+                        developerSectionTitle = devTitle
                     )
                 }
             )
 
-            2 -> PaidControlTab(
+            3 -> PaidControlTab(
                 configState = configState,
                 licensesState = licensesState,
                 isSaving = isSaving,
@@ -571,7 +569,7 @@ private fun AdminConsoleBody(
                 onCopyToast = { msg -> localToastMessage = msg }
             )
 
-            3 -> SocialLinksTab(
+            4 -> SocialLinksTab(
                 configState = configState,
                 socialLinksState = socialLinksState,
                 isSaving = isSaving,
@@ -588,12 +586,22 @@ private fun AdminConsoleBody(
 
 @Composable
 private fun BroadcastNoticesTab(
+    configState: RemoteUiState<RemoteAppConfig?>,
     noticesState: RemoteUiState<List<BroadcastNotice>>,
     isSaving: Boolean,
     onSendNotice: (String, String, String, Boolean, () -> Unit) -> Unit,
     onEditNotice: (String, String, String, String, Boolean, () -> Unit) -> Unit,
     onTogglePublished: (BroadcastNotice) -> Unit,
-    onDeleteNotice: (BroadcastNotice) -> Unit
+    onDeleteNotice: (BroadcastNotice) -> Unit,
+    onSaveNoticeAndMaintenance: (
+        announcementEnabled: Boolean,
+        announcementTitle: String,
+        announcementBody: String,
+        announcementUrl: String,
+        announcementActionLabel: String,
+        maintenanceEnabled: Boolean,
+        maintenanceMessage: String
+    ) -> Unit
 ) {
     var title by remember { mutableStateOf("") }
     var body by remember { mutableStateOf("") }
@@ -601,153 +609,327 @@ private fun BroadcastNoticesTab(
     var urgent by remember { mutableStateOf(false) }
     var editingNotice by remember { mutableStateOf<BroadcastNotice?>(null) }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        OutlinedTextField(
-            value = title,
-            onValueChange = { if (it.length <= 120) title = it },
-            label = { Text("Notice / Update Title") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        OutlinedTextField(
-            value = body,
-            onValueChange = { if (it.length <= 1000) body = it },
-            label = { Text("Message Body") },
-            minLines = 2,
-            maxLines = 4,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        OutlinedTextField(
-            value = actionUrl,
-            onValueChange = { if (it.length <= 500) actionUrl = it },
-            label = { Text("Optional Download / Action Link (https://...)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Spacer(modifier = Modifier.height(6.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = !urgent,
-                    onClick = { urgent = false },
-                    label = { Text("Normal") }
+    val existingConfig = (configState as? RemoteUiState.Success)?.data
+    var announcementEnabled by remember(existingConfig) {
+        mutableStateOf(existingConfig?.announcementEnabled ?: false)
+    }
+    var announcementTitle by remember(existingConfig) {
+        mutableStateOf(existingConfig?.announcementTitle ?: "")
+    }
+    var announcementBody by remember(existingConfig) {
+        mutableStateOf(existingConfig?.announcementBody ?: "")
+    }
+    var announcementUrl by remember(existingConfig) {
+        mutableStateOf(existingConfig?.announcementUrl ?: "")
+    }
+    var announcementActionLabel by remember(existingConfig) {
+        mutableStateOf(existingConfig?.announcementActionLabel ?: "Open")
+    }
+    var maintenanceEnabled by remember(existingConfig) {
+        mutableStateOf(existingConfig?.maintenanceEnabled ?: false)
+    }
+    var maintenanceMessage by remember(existingConfig) {
+        mutableStateOf(existingConfig?.maintenanceMessage ?: "")
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(bottom = 16.dp)
+    ) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Push Broadcast Notice",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
                 )
-                FilterChip(
-                    selected = urgent,
-                    onClick = { urgent = true },
-                    label = { Text("Urgent Alert") }
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { if (it.length <= 120) title = it },
+                    label = { Text("Notice / Update Title") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
                 )
-            }
-            Button(
-                onClick = {
-                    onSendNotice(title, body, actionUrl, urgent) {
-                        title = ""
-                        body = ""
-                        actionUrl = ""
-                        urgent = false
+                OutlinedTextField(
+                    value = body,
+                    onValueChange = { if (it.length <= 1000) body = it },
+                    label = { Text("Message Body") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = actionUrl,
+                    onValueChange = { if (it.length <= 500) actionUrl = it },
+                    label = { Text("Optional Download / Action Link (https://...)") },
+                    supportingText = {
+                        Text("GitHub Release, Google Drive, or .apk links download & install inside Pi Phone.")
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !urgent,
+                            onClick = { urgent = false },
+                            label = { Text("Normal") }
+                        )
+                        FilterChip(
+                            selected = urgent,
+                            onClick = { urgent = true },
+                            label = { Text("Urgent Alert") }
+                        )
                     }
-                },
-                enabled = !isSaving && title.isNotBlank() && body.isNotBlank(),
-                modifier = Modifier.testTag("admin_send_notice_button")
-            ) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Push All")
+                    Button(
+                        onClick = {
+                            onSendNotice(title, body, actionUrl, urgent) {
+                                title = ""
+                                body = ""
+                                actionUrl = ""
+                                urgent = false
+                            }
+                        },
+                        enabled = !isSaving && title.isNotBlank() && body.isNotBlank(),
+                        modifier = Modifier.testTag("admin_send_notice_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Push All")
+                    }
+                }
             }
         }
 
-        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
-
-        Text(
-            text = "Sent Notices (Center Popup + Alert)",
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.primary
-        )
-        Spacer(modifier = Modifier.height(6.dp))
+        item {
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+            Text(
+                text = "Sent Notices (Center Popup + Alert)",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
 
         when (noticesState) {
             RemoteUiState.Loading -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                    }
                 }
             }
             is RemoteUiState.Error -> {
-                Text(text = noticesState.message, style = MaterialTheme.typography.bodySmall, color = CoralDanger)
+                item {
+                    Text(
+                        text = noticesState.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CoralDanger
+                    )
+                }
             }
             is RemoteUiState.Success -> {
                 val list = noticesState.data
                 if (list.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    item {
                         Text(
                             text = "No broadcast notices published yet.",
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 } else {
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(bottom = 12.dp)
-                    ) {
-                        items(list, key = { it.id }) { item ->
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                                modifier = Modifier.fillMaxWidth()
+                    items(list, key = { it.id }) { item ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = item.title,
-                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = item.body,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = if (item.published) "Live on all phones" else "Paused",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (item.published) EmeraldCall else AmberWarning
-                                        )
-                                    }
-                                    IconButton(onClick = { editingNotice = item }) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Edit,
-                                            contentDescription = "Edit Notice",
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                    IconButton(onClick = { onTogglePublished(item) }) {
-                                        Icon(
-                                            imageVector = if (item.published) Icons.Filled.PauseCircle else Icons.Filled.PlayCircle,
-                                            contentDescription = if (item.published) "Pause" else "Activate",
-                                            tint = if (item.published) AmberWarning else EmeraldCall
-                                        )
-                                    }
-                                    IconButton(onClick = { onDeleteNotice(item) }) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Delete,
-                                            contentDescription = "Delete",
-                                            tint = CoralDanger
-                                        )
-                                    }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.title,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = item.body,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = if (item.published) "Live on all phones" else "Paused",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (item.published) EmeraldCall else AmberWarning
+                                    )
+                                }
+                                IconButton(onClick = { editingNotice = item }) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Edit,
+                                        contentDescription = "Edit Notice",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                IconButton(onClick = { onTogglePublished(item) }) {
+                                    Icon(
+                                        imageVector = if (item.published) Icons.Filled.PauseCircle else Icons.Filled.PlayCircle,
+                                        contentDescription = if (item.published) "Pause" else "Activate",
+                                        tint = if (item.published) AmberWarning else EmeraldCall
+                                    )
+                                }
+                                IconButton(onClick = { onDeleteNotice(item) }) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Delete,
+                                        contentDescription = "Delete",
+                                        tint = CoralDanger
+                                    )
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+            when (configState) {
+                RemoteUiState.Loading -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                    }
+                }
+                is RemoteUiState.Error -> {
+                    Text(
+                        text = configState.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CoralDanger
+                    )
+                }
+                is RemoteUiState.Success -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Center Announcement Card",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Show Center Announcement Card",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(
+                                checked = announcementEnabled,
+                                onCheckedChange = { announcementEnabled = it }
+                            )
+                        }
+                        OutlinedTextField(
+                            value = announcementTitle,
+                            onValueChange = { if (it.length <= 120) announcementTitle = it },
+                            label = { Text("Announcement Title") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = announcementBody,
+                            onValueChange = { if (it.length <= 1000) announcementBody = it },
+                            label = { Text("Announcement Message") },
+                            minLines = 2,
+                            maxLines = 3,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = announcementUrl,
+                                onValueChange = { if (it.length <= 500) announcementUrl = it },
+                                label = { Text("Optional Link") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1.4f)
+                            )
+                            OutlinedTextField(
+                                value = announcementActionLabel,
+                                onValueChange = { if (it.length <= 40) announcementActionLabel = it },
+                                label = { Text("Button") },
+                                singleLine = true,
+                                modifier = Modifier.weight(0.8f)
+                            )
+                        }
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+
+                        Text(
+                            text = "Maintenance Mode",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Maintenance Mode Banner",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(
+                                checked = maintenanceEnabled,
+                                onCheckedChange = { maintenanceEnabled = it }
+                            )
+                        }
+                        OutlinedTextField(
+                            value = maintenanceMessage,
+                            onValueChange = { if (it.length <= 1000) maintenanceMessage = it },
+                            label = { Text("Maintenance Message") },
+                            minLines = 2,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Button(
+                            onClick = {
+                                onSaveNoticeAndMaintenance(
+                                    announcementEnabled,
+                                    announcementTitle,
+                                    announcementBody,
+                                    announcementUrl,
+                                    announcementActionLabel,
+                                    maintenanceEnabled,
+                                    maintenanceMessage
+                                )
+                            },
+                            enabled = !isSaving,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_save_notice_config_button")
+                        ) {
+                            Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Save Announcement & Maintenance")
                         }
                     }
                 }
@@ -811,7 +993,7 @@ private fun BroadcastNoticesTab(
 }
 
 @Composable
-private fun RemoteConfigTab(
+private fun AppUpdatesTab(
     configState: RemoteUiState<RemoteAppConfig?>,
     updateReleasesState: RemoteUiState<List<AppUpdateRelease>>,
     isSaving: Boolean,
@@ -836,22 +1018,7 @@ private fun RemoteConfigTab(
         onUpdated: () -> Unit
     ) -> Unit,
     onToggleUpdateActive: (AppUpdateRelease) -> Unit,
-    onDeleteUpdate: (AppUpdateRelease) -> Unit,
-    onToggleVoiceChanger: (Boolean) -> Unit,
-    onSaveAppSettings: (
-        announcementEnabled: Boolean,
-        announcementTitle: String,
-        announcementBody: String,
-        announcementUrl: String,
-        announcementActionLabel: String,
-        maintenanceEnabled: Boolean,
-        maintenanceMessage: String,
-        portalUrl: String,
-        balanceCheckerVisible: Boolean,
-        voiceChangerVisible: Boolean,
-        developerSectionVisible: Boolean,
-        developerSectionTitle: String
-    ) -> Unit
+    onDeleteUpdate: (AppUpdateRelease) -> Unit
 ) {
     when (configState) {
         RemoteUiState.Loading -> {
@@ -892,29 +1059,6 @@ private fun RemoteConfigTab(
             var updateMessage by remember { mutableStateOf("") }
             var updateUrl by remember { mutableStateOf(existing?.updateUrl.orEmpty()) }
 
-            var announcementEnabled by remember(existing) { mutableStateOf(existing?.announcementEnabled ?: false) }
-            var announcementTitle by remember(existing) { mutableStateOf(existing?.announcementTitle ?: "") }
-            var announcementBody by remember(existing) { mutableStateOf(existing?.announcementBody ?: "") }
-            var announcementUrl by remember(existing) { mutableStateOf(existing?.announcementUrl ?: "") }
-            var announcementActionLabel by remember(existing) {
-                mutableStateOf(existing?.announcementActionLabel ?: "Open")
-            }
-            var maintenanceEnabled by remember(existing) { mutableStateOf(existing?.maintenanceEnabled ?: false) }
-            var maintenanceMessage by remember(existing) { mutableStateOf(existing?.maintenanceMessage ?: "") }
-            var portalUrl by remember(existing) { mutableStateOf(existing?.portalUrl ?: "https://amarip.net") }
-            var balanceCheckerVisible by remember(existing) {
-                mutableStateOf(existing?.balanceCheckerVisible ?: true)
-            }
-            var voiceChangerVisible by remember(existing) {
-                mutableStateOf(existing?.voiceChangerVisible ?: true)
-            }
-            var developerSectionVisible by remember(existing) {
-                mutableStateOf(existing?.developerSectionVisible ?: true)
-            }
-            var developerSectionTitle by remember(existing) {
-                mutableStateOf(existing?.developerSectionTitle ?: "Developer")
-            }
-
             var editingRelease by remember { mutableStateOf<AppUpdateRelease?>(null) }
 
             Column(
@@ -923,59 +1067,6 @@ private fun RemoteConfigTab(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = if (voiceChangerVisible) {
-                        EmeraldCall.copy(alpha = 0.14f)
-                    } else {
-                        AmberWarning.copy(alpha = 0.16f)
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.RecordVoiceOver,
-                            contentDescription = null,
-                            tint = if (voiceChangerVisible) EmeraldCall else AmberWarning,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 10.dp)
-                        ) {
-                            Text(
-                                text = "In-Call Voice Changer",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
-                            )
-                            Text(
-                                text = if (voiceChangerVisible) {
-                                    "ON — Girl, Female, Deep, Kid & Robot shown in calls"
-                                } else {
-                                    "OFF — Hidden on all phones (tap to turn on)"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (voiceChangerVisible) EmeraldCall else AmberWarning
-                            )
-                        }
-                        Switch(
-                            checked = voiceChangerVisible,
-                            enabled = !isSaving,
-                            onCheckedChange = { next ->
-                                voiceChangerVisible = next
-                                onToggleVoiceChanger(next)
-                            },
-                            modifier = Modifier.testTag("admin_voice_changer_switch")
-                        )
-                    }
-                }
-
                 Text(
                     text = "App Version Update (Current app: v${BuildConfig.VERSION_NAME} / code ${BuildConfig.VERSION_CODE})",
                     style = MaterialTheme.typography.labelMedium,
@@ -1016,7 +1107,11 @@ private fun RemoteConfigTab(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Block Old Versions (Mandatory)", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text = "Block Old Versions (Mandatory)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f)
+                    )
                     Switch(checked = forceUpdate, onCheckedChange = { forceUpdate = it })
                 }
                 OutlinedTextField(
@@ -1198,132 +1293,6 @@ private fun RemoteConfigTab(
                     }
                 }
 
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Show Center Announcement Card", style = MaterialTheme.typography.bodyMedium)
-                    Switch(checked = announcementEnabled, onCheckedChange = { announcementEnabled = it })
-                }
-                OutlinedTextField(
-                    value = announcementTitle,
-                    onValueChange = { if (it.length <= 120) announcementTitle = it },
-                    label = { Text("Announcement Title") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = announcementBody,
-                    onValueChange = { if (it.length <= 1000) announcementBody = it },
-                    label = { Text("Announcement Message") },
-                    minLines = 2,
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = announcementUrl,
-                        onValueChange = { if (it.length <= 500) announcementUrl = it },
-                        label = { Text("Optional Link") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1.4f)
-                    )
-                    OutlinedTextField(
-                        value = announcementActionLabel,
-                        onValueChange = { if (it.length <= 40) announcementActionLabel = it },
-                        label = { Text("Button") },
-                        singleLine = true,
-                        modifier = Modifier.weight(0.8f)
-                    )
-                }
-
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Maintenance Mode Banner", style = MaterialTheme.typography.bodyMedium)
-                    Switch(checked = maintenanceEnabled, onCheckedChange = { maintenanceEnabled = it })
-                }
-                OutlinedTextField(
-                    value = maintenanceMessage,
-                    onValueChange = { if (it.length <= 1000) maintenanceMessage = it },
-                    label = { Text("Maintenance Message") },
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-
-                Text(
-                    text = "App Features & Section Visibility",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                OutlinedTextField(
-                    value = portalUrl,
-                    onValueChange = { if (it.length <= 500) portalUrl = it },
-                    label = { Text("Remote Balance Portal URL") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Show Balance Checker Portal", style = MaterialTheme.typography.bodyMedium)
-                    Switch(checked = balanceCheckerVisible, onCheckedChange = { balanceCheckerVisible = it })
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Show Developer / Social Section", style = MaterialTheme.typography.bodyMedium)
-                    Switch(checked = developerSectionVisible, onCheckedChange = { developerSectionVisible = it })
-                }
-                OutlinedTextField(
-                    value = developerSectionTitle,
-                    onValueChange = { if (it.length <= 60) developerSectionTitle = it },
-                    label = { Text("Developer / Social Section Title") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Button(
-                    onClick = {
-                        onSaveAppSettings(
-                            announcementEnabled,
-                            announcementTitle,
-                            announcementBody,
-                            announcementUrl,
-                            announcementActionLabel,
-                            maintenanceEnabled,
-                            maintenanceMessage,
-                            portalUrl,
-                            balanceCheckerVisible,
-                            voiceChangerVisible,
-                            developerSectionVisible,
-                            developerSectionTitle
-                        )
-                    },
-                    enabled = !isSaving,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("admin_save_config_button")
-                ) {
-                    Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Save App Settings")
-                }
                 Spacer(modifier = Modifier.height(12.dp))
             }
 
