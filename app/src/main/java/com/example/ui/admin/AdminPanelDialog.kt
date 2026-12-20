@@ -397,10 +397,19 @@ private fun AdminConsoleBody(
             color = EmeraldCall
         )
         if (!bannerMessage.isNullOrBlank()) {
+            val isErrorBanner = bannerMessage.contains("denied", ignoreCase = true) ||
+                bannerMessage.contains("error", ignoreCase = true) ||
+                bannerMessage.contains("failed", ignoreCase = true) ||
+                bannerMessage.contains("unable", ignoreCase = true)
             Spacer(modifier = Modifier.height(6.dp))
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                color = if (isErrorBanner) {
+                    CoralDanger.copy(alpha = 0.2f)
+                } else {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                },
+                border = if (isErrorBanner) BorderStroke(1.dp, CoralDanger.copy(alpha = 0.5f)) else null,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -410,6 +419,7 @@ private fun AdminConsoleBody(
                     Text(
                         text = bannerMessage,
                         style = MaterialTheme.typography.bodySmall,
+                        color = if (isErrorBanner) CoralDanger else MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f)
                     )
                     TextButton(
@@ -603,6 +613,7 @@ private fun BroadcastNoticesTab(
         maintenanceMessage: String
     ) -> Unit
 ) {
+    var noticeSection by remember { mutableIntStateOf(0) }
     var title by remember { mutableStateOf("") }
     var body by remember { mutableStateOf("") }
     var actionUrl by remember { mutableStateOf("") }
@@ -633,328 +644,469 @@ private fun BroadcastNoticesTab(
         mutableStateOf(existingConfig?.maintenanceMessage ?: "")
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        contentPadding = PaddingValues(bottom = 16.dp)
-    ) {
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "Push Broadcast Notice",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { if (it.length <= 120) title = it },
-                    label = { Text("Notice / Update Title") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = body,
-                    onValueChange = { if (it.length <= 1000) body = it },
-                    label = { Text("Message Body") },
-                    minLines = 2,
-                    maxLines = 4,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = actionUrl,
-                    onValueChange = { if (it.length <= 500) actionUrl = it },
-                    label = { Text("Optional Download / Action Link (https://...)") },
-                    supportingText = {
-                        Text("GitHub Release, Google Drive, or .apk links download & install inside Pi Phone.")
-                    },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text(
-                    text = "Button Label shown to users",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf("Update", "Open", "Learn More").forEach { option ->
-                        FilterChip(
-                            selected = actionLabel == option,
-                            onClick = { actionLabel = option },
-                            label = { Text(option) },
-                            modifier = Modifier.testTag("admin_notice_action_${option.lowercase().replace(' ', '_')}")
-                        )
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = !urgent,
-                            onClick = { urgent = false },
-                            label = { Text("Normal") }
-                        )
-                        FilterChip(
-                            selected = urgent,
-                            onClick = { urgent = true },
-                            label = { Text("Urgent Alert") }
-                        )
-                    }
-                    Button(
-                        onClick = {
-                            onSendNotice(title, body, actionUrl, actionLabel, urgent) {
-                                title = ""
-                                body = ""
-                                actionUrl = ""
-                                actionLabel = "Update"
-                                urgent = false
-                            }
-                        },
-                        enabled = !isSaving && title.isNotBlank() && body.isNotBlank(),
-                        modifier = Modifier.testTag("admin_send_notice_button")
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Push All")
-                    }
-                }
-            }
-        }
+    val historyCount = (noticesState as? RemoteUiState.Success)?.data?.size ?: 0
 
-        item {
-            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-            Text(
-                text = "Sent Notices (Center Popup + Alert)",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilterChip(
+                selected = noticeSection == 0,
+                onClick = { noticeSection = 0 },
+                label = { Text("New Notice") },
+                leadingIcon = {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                },
+                modifier = Modifier.testTag("admin_notices_subtab_new")
+            )
+            FilterChip(
+                selected = noticeSection == 1,
+                onClick = { noticeSection = 1 },
+                label = { Text(if (historyCount > 0) "History ($historyCount)" else "History") },
+                leadingIcon = {
+                    Icon(Icons.Filled.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
+                },
+                modifier = Modifier.testTag("admin_notices_subtab_history")
+            )
+            FilterChip(
+                selected = noticeSection == 2,
+                onClick = { noticeSection = 2 },
+                label = { Text("Banner & Maint") },
+                leadingIcon = {
+                    Icon(Icons.Filled.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                },
+                modifier = Modifier.testTag("admin_notices_subtab_banner")
             )
         }
 
-        when (noticesState) {
-            RemoteUiState.Loading -> {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 12.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                    }
-                }
-            }
-            is RemoteUiState.Error -> {
-                item {
-                    Text(
-                        text = noticesState.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = CoralDanger
-                    )
-                }
-            }
-            is RemoteUiState.Success -> {
-                val list = noticesState.data
-                if (list.isEmpty()) {
+        when (noticeSection) {
+            0 -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp)
+                ) {
                     item {
-                        Text(
-                            text = "No broadcast notices published yet.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                } else {
-                    items(list, key = { it.id }) { item ->
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Push Broadcast Notice",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            OutlinedTextField(
+                                value = title,
+                                onValueChange = { if (it.length <= 120) title = it },
+                                label = { Text("Notice / Update Title") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = body,
+                                onValueChange = { if (it.length <= 1000) body = it },
+                                label = { Text("Message Body") },
+                                minLines = 2,
+                                maxLines = 4,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = actionUrl,
+                                onValueChange = { if (it.length <= 500) actionUrl = it },
+                                label = { Text("Optional Download / Action Link (https://...)") },
+                                supportingText = {
+                                    Text("GitHub Release, Google Drive, or .apk links download & install inside Pi Phone.")
+                                },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text(
+                                text = "Button Label shown to users",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                             Row(
-                                modifier = Modifier.padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = item.title,
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = item.body,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = buildString {
-                                            append(if (item.published) "Live on all phones" else "Paused")
-                                            if (item.actionUrl.isNotBlank()) {
-                                                append(" • Button: ${item.actionLabel.ifBlank { "Open" }}")
-                                            }
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (item.published) EmeraldCall else AmberWarning
+                                listOf("Update", "Open", "Learn More").forEach { option ->
+                                    FilterChip(
+                                        selected = actionLabel == option,
+                                        onClick = { actionLabel = option },
+                                        label = { Text(option) },
+                                        modifier = Modifier.testTag("admin_notice_action_${option.lowercase().replace(' ', '_')}")
                                     )
                                 }
-                                IconButton(onClick = { editingNotice = item }) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Edit,
-                                        contentDescription = "Edit Notice",
-                                        tint = MaterialTheme.colorScheme.primary
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(
+                                        selected = !urgent,
+                                        onClick = { urgent = false },
+                                        label = { Text("Normal") }
+                                    )
+                                    FilterChip(
+                                        selected = urgent,
+                                        onClick = { urgent = true },
+                                        label = { Text("Urgent Alert") }
                                     )
                                 }
-                                IconButton(onClick = { onTogglePublished(item) }) {
-                                    Icon(
-                                        imageVector = if (item.published) Icons.Filled.PauseCircle else Icons.Filled.PlayCircle,
-                                        contentDescription = if (item.published) "Pause" else "Activate",
-                                        tint = if (item.published) AmberWarning else EmeraldCall
-                                    )
-                                }
-                                IconButton(onClick = { onDeleteNotice(item) }) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Delete,
-                                        contentDescription = "Delete",
-                                        tint = CoralDanger
-                                    )
+                                Button(
+                                    onClick = {
+                                        onSendNotice(title, body, actionUrl, actionLabel, urgent) {
+                                            title = ""
+                                            body = ""
+                                            actionUrl = ""
+                                            actionLabel = "Update"
+                                            urgent = false
+                                            noticeSection = 1
+                                        }
+                                    },
+                                    enabled = !isSaving && title.isNotBlank() && body.isNotBlank(),
+                                    modifier = Modifier.testTag("admin_send_notice_button")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Push All")
                                 }
                             }
                         }
                     }
                 }
             }
-        }
 
-        item {
-            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-            when (configState) {
-                RemoteUiState.Loading -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 12.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(24.dp))
+            1 -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp)
+                ) {
+                    item {
+                        Text(
+                            text = "Sent Notice History (Pause / Edit / Delete)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    when (noticesState) {
+                        RemoteUiState.Loading -> {
+                            item {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 24.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                                }
+                            }
+                        }
+                        is RemoteUiState.Error -> {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = CoralDanger.copy(alpha = 0.14f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = noticesState.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = CoralDanger,
+                                        modifier = Modifier.padding(12.dp)
+                                    )
+                                }
+                            }
+                        }
+                        is RemoteUiState.Success -> {
+                            val list = noticesState.data
+                            if (list.isEmpty()) {
+                                item {
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(16.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Text(
+                                                text = "No notices sent yet",
+                                                style = MaterialTheme.typography.titleSmall
+                                            )
+                                            Text(
+                                                text = "Send a broadcast from 'New Notice' to pause, edit, or delete it here.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                items(list, key = { it.id }) { item ->
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (item.published) EmeraldCall.copy(alpha = 0.35f)
+                                            else AmberWarning.copy(alpha = 0.35f)
+                                        ),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = item.title,
+                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Surface(
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = if (item.published) EmeraldCall.copy(alpha = 0.2f) else AmberWarning.copy(alpha = 0.2f)
+                                                ) {
+                                                    Text(
+                                                        text = if (item.published) "LIVE" else "PAUSED",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                        color = if (item.published) EmeraldCall else AmberWarning,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                                if (item.priority == "urgent") {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(999.dp),
+                                                        color = CoralDanger.copy(alpha = 0.2f)
+                                                    ) {
+                                                        Text(
+                                                            text = "URGENT",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                            color = CoralDanger,
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                text = item.body,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 3,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (item.actionUrl.isNotBlank()) {
+                                                Text(
+                                                    text = "Button: ${item.actionLabel.ifBlank { "Open" }} • ${item.actionUrl}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .horizontalScroll(rememberScrollState()),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                OutlinedButton(
+                                                    onClick = { editingNotice = item },
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                                ) {
+                                                    Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("Edit")
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { onTogglePublished(item) },
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (item.published) Icons.Filled.PauseCircle else Icons.Filled.PlayCircle,
+                                                        contentDescription = null,
+                                                        tint = if (item.published) AmberWarning else EmeraldCall,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(
+                                                        text = if (item.published) "Pause" else "Resume",
+                                                        color = if (item.published) AmberWarning else EmeraldCall
+                                                    )
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { onDeleteNotice(item) },
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Filled.Delete,
+                                                        contentDescription = null,
+                                                        tint = CoralDanger,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("Delete", color = CoralDanger)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-                is RemoteUiState.Error -> {
-                    Text(
-                        text = configState.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = CoralDanger
-                    )
-                }
-                is RemoteUiState.Success -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Center Announcement Card",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Show Center Announcement Card",
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Switch(
-                                checked = announcementEnabled,
-                                onCheckedChange = { announcementEnabled = it }
-                            )
-                        }
-                        OutlinedTextField(
-                            value = announcementTitle,
-                            onValueChange = { if (it.length <= 120) announcementTitle = it },
-                            label = { Text("Announcement Title") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = announcementBody,
-                            onValueChange = { if (it.length <= 1000) announcementBody = it },
-                            label = { Text("Announcement Message") },
-                            minLines = 2,
-                            maxLines = 3,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = announcementUrl,
-                                onValueChange = { if (it.length <= 500) announcementUrl = it },
-                                label = { Text("Optional Link") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1.4f)
-                            )
-                            OutlinedTextField(
-                                value = announcementActionLabel,
-                                onValueChange = { if (it.length <= 40) announcementActionLabel = it },
-                                label = { Text("Button") },
-                                singleLine = true,
-                                modifier = Modifier.weight(0.8f)
-                            )
-                        }
+            }
 
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
-
-                        Text(
-                            text = "Maintenance Mode",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Maintenance Mode Banner",
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Switch(
-                                checked = maintenanceEnabled,
-                                onCheckedChange = { maintenanceEnabled = it }
-                            )
-                        }
-                        OutlinedTextField(
-                            value = maintenanceMessage,
-                            onValueChange = { if (it.length <= 1000) maintenanceMessage = it },
-                            label = { Text("Maintenance Message") },
-                            minLines = 2,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        Button(
-                            onClick = {
-                                onSaveNoticeAndMaintenance(
-                                    announcementEnabled,
-                                    announcementTitle,
-                                    announcementBody,
-                                    announcementUrl,
-                                    announcementActionLabel,
-                                    maintenanceEnabled,
-                                    maintenanceMessage
+            else -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp)
+                ) {
+                    item {
+                        when (configState) {
+                            RemoteUiState.Loading -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                                }
+                            }
+                            is RemoteUiState.Error -> {
+                                Text(
+                                    text = configState.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = CoralDanger
                                 )
-                            },
-                            enabled = !isSaving,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("admin_save_notice_config_button")
-                        ) {
-                            Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Save Announcement & Maintenance")
+                            }
+                            is RemoteUiState.Success -> {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "Center Announcement Card",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "Show Center Announcement Card",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Switch(
+                                            checked = announcementEnabled,
+                                            onCheckedChange = { announcementEnabled = it }
+                                        )
+                                    }
+                                    OutlinedTextField(
+                                        value = announcementTitle,
+                                        onValueChange = { if (it.length <= 120) announcementTitle = it },
+                                        label = { Text("Announcement Title") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = announcementBody,
+                                        onValueChange = { if (it.length <= 1000) announcementBody = it },
+                                        label = { Text("Announcement Message") },
+                                        minLines = 2,
+                                        maxLines = 3,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedTextField(
+                                            value = announcementUrl,
+                                            onValueChange = { if (it.length <= 500) announcementUrl = it },
+                                            label = { Text("Optional Link") },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(1.4f)
+                                        )
+                                        OutlinedTextField(
+                                            value = announcementActionLabel,
+                                            onValueChange = { if (it.length <= 40) announcementActionLabel = it },
+                                            label = { Text("Button") },
+                                            singleLine = true,
+                                            modifier = Modifier.weight(0.8f)
+                                        )
+                                    }
+
+                                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+
+                                    Text(
+                                        text = "Maintenance Mode",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "Maintenance Mode Banner",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Switch(
+                                            checked = maintenanceEnabled,
+                                            onCheckedChange = { maintenanceEnabled = it }
+                                        )
+                                    }
+                                    OutlinedTextField(
+                                        value = maintenanceMessage,
+                                        onValueChange = { if (it.length <= 1000) maintenanceMessage = it },
+                                        label = { Text("Maintenance Message") },
+                                        minLines = 2,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+
+                                    Button(
+                                        onClick = {
+                                            onSaveNoticeAndMaintenance(
+                                                announcementEnabled,
+                                                announcementTitle,
+                                                announcementBody,
+                                                announcementUrl,
+                                                announcementActionLabel,
+                                                maintenanceEnabled,
+                                                maintenanceMessage
+                                            )
+                                        },
+                                        enabled = !isSaving,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("admin_save_notice_config_button")
+                                    ) {
+                                        Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Save Announcement & Maintenance")
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -980,7 +1132,10 @@ private fun BroadcastNoticesTab(
             onDismissRequest = { editingNotice = null },
             title = { Text("Edit Notice") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     OutlinedTextField(
                         value = editTitle,
                         onValueChange = { if (it.length <= 120) editTitle = it },
@@ -1008,7 +1163,10 @@ private fun BroadcastNoticesTab(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         listOf("Update", "Open", "Learn More").forEach { option ->
                             FilterChip(
                                 selected = editActionLabel == option,
