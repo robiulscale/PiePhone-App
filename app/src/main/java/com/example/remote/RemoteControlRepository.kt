@@ -377,6 +377,7 @@ class RemoteControlRepository(
         title: String,
         body: String,
         actionUrl: String,
+        actionLabel: String = "Open",
         urgent: Boolean
     ): Result<Unit> {
         var docPath = COLLECTION_BROADCAST_NOTICES
@@ -385,6 +386,7 @@ class RemoteControlRepository(
             val cleanTitle = title.trim()
             val cleanBody = body.trim()
             val cleanUrl = normalizeHttpUrl(actionUrl)
+            val cleanLabel = sanitizeNoticeActionLabel(actionLabel)
 
             require(cleanTitle.length in 1..120) { "Notice title must be 1 to 120 characters." }
             require(cleanBody.length in 1..1000) { "Notice message must be 1 to 1000 characters." }
@@ -396,6 +398,7 @@ class RemoteControlRepository(
                 "title" to cleanTitle,
                 "body" to cleanBody,
                 "actionUrl" to cleanUrl,
+                "actionLabel" to cleanLabel,
                 "priority" to if (urgent) "urgent" else "normal",
                 "published" to true,
                 "authorUid" to uid,
@@ -417,6 +420,7 @@ class RemoteControlRepository(
         title: String,
         body: String,
         actionUrl: String,
+        actionLabel: String = "Open",
         urgent: Boolean
     ): Result<Unit> {
         val docPath = "$COLLECTION_BROADCAST_NOTICES/$noticeId"
@@ -426,6 +430,7 @@ class RemoteControlRepository(
             val cleanTitle = title.trim()
             val cleanBody = body.trim()
             val cleanUrl = normalizeHttpUrl(actionUrl)
+            val cleanLabel = sanitizeNoticeActionLabel(actionLabel)
 
             require(cleanTitle.length in 1..120) { "Notice title must be 1 to 120 characters." }
             require(cleanBody.length in 1..1000) { "Notice message must be 1 to 1000 characters." }
@@ -438,6 +443,7 @@ class RemoteControlRepository(
                         "title" to cleanTitle,
                         "body" to cleanBody,
                         "actionUrl" to cleanUrl,
+                        "actionLabel" to cleanLabel,
                         "priority" to if (urgent) "urgent" else "normal",
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -450,6 +456,12 @@ class RemoteControlRepository(
             handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
         }
+    }
+
+    private fun sanitizeNoticeActionLabel(raw: String): String = when (raw.trim().lowercase()) {
+        "update" -> "Update"
+        "learn more", "learn_more" -> "Learn More"
+        else -> "Open"
     }
 
     suspend fun setNoticePublished(noticeId: String, published: Boolean): Result<Unit> {

@@ -14,6 +14,7 @@ import com.example.core.model.SipTransport
 import com.example.core.model.SoftphoneSettings
 import com.example.core.model.VoiceChangerPreset
 import com.example.core.security.KeystoreSecretStore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -21,6 +22,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -76,8 +78,22 @@ class KotlinSipEngine(
     private val _completedCalls = MutableSharedFlow<CompletedCallRecord>(extraBufferCapacity = 16)
     override val completedCalls: SharedFlow<CompletedCallRecord> = _completedCalls.asSharedFlow()
 
+    private val _incomingMessages = MutableSharedFlow<IncomingSipMessage>(extraBufferCapacity = 16)
+    override val incomingMessages: SharedFlow<IncomingSipMessage> = _incomingMessages.asSharedFlow()
+
     private val _micRecoveryRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
     override val micRecoveryRequests: SharedFlow<Unit> = _micRecoveryRequests.asSharedFlow()
+
+    private data class PendingSipMessage(
+        val callId: String,
+        val targetUri: String,
+        val fromTag: String,
+        val body: String,
+        var authAttempts: Int = 0,
+        val deferred: CompletableDeferred<Result<Unit>> = CompletableDeferred()
+    )
+
+    private val pendingSipMessages = ConcurrentHashMap<String, PendingSipMessage>()
 
     @Volatile
     private var settings = SoftphoneSettings()
@@ -113,18 +129,32 @@ class KotlinSipEngine(
         var bypassStun = false
         val receivedRegisterResponse = AtomicBoolean(false)
 
+        var bypassedNatContact = false
+        var contactSyncedForCurrentNat = false
+        var lastSentContactIp: String = localIp
+        var lastSentContactPort: Int = localPort
         @Volatile
         var closed = false
 
-        fun sendRaw(rawSip: String, summary: String) {
+        fun sendRaw(
+            rawSip: String,
+            summary: String,
+            targetAddress: InetAddress? = null,
+            targetPort: Int? = null
+        ) {
             if (closed) return
+            if (rawSip.startsWith("REGISTER ", ignoreCase = true)) {
+                lastSentContactIp = localIp
+                lastSentContactPort = localPort
+            }
             logSip("TX", account.accountName, summary, rawSip)
             val bytes = rawSip.toByteArray(Charsets.UTF_8)
             when (account.transport) {
                 SipTransport.UDP -> {
                     val sock = udpSocket ?: return
-                    val addr = StunClient.resolveIpv4HostAddress(remoteHost)
-                    sock.send(DatagramPacket(bytes, bytes.size, addr, remotePort))
+                    val addr = targetAddress ?: StunClient.resolveIpv4HostAddress(remoteHost)
+                    val port = targetPort?.takeIf { it > 0 } ?: remotePort
+                    sock.send(DatagramPacket(bytes, bytes.size, addr, port))
                 }
                 SipTransport.TCP, SipTransport.TLS -> {
                     val out = tcpOutput ?: return
@@ -531,6 +561,63 @@ class KotlinSipEngine(
             ctx.close()
         }
         updateAccountState(accountId, RegistrationStatus.OFFLINE, "Offline")
+    }
+
+    override suspend fun sendSipMessage(
+        account: SipAccount,
+        password: String,
+        target: String,
+        text: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val cleanTarget = target.trim()
+        val cleanText = text.trim()
+        if (cleanTarget.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Enter a recipient phone number or SIP URI."))
+        }
+        if (cleanText.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Message text cannot be empty."))
+        }
+        val ctx = accountContexts[account.id]
+            ?: return@withContext Result.failure(
+                IllegalStateException("SIP account '${account.accountName}' is not connected.")
+            )
+        val regState = _accountStates.value[account.id]?.status
+        if (regState != RegistrationStatus.REGISTERED) {
+            return@withContext Result.failure(
+                IllegalStateException("SIP account '${account.accountName}' is ${regState?.label ?: "Offline"}. Register first.")
+            )
+        }
+        ctx.password = password
+        val callId = SipMessageCodec.newCallId(ctx.localIp)
+        val fromTag = SipMessageCodec.newTag()
+        val targetUri = SipMessageCodec.normalizeTargetUri(cleanTarget, ctx.account.domain)
+        val pending = PendingSipMessage(
+            callId = callId,
+            targetUri = targetUri,
+            fromTag = fromTag,
+            body = cleanText
+        )
+        pendingSipMessages[callId] = pending
+        try {
+            val raw = SipMessageCodec.buildMessage(
+                account = ctx.account,
+                targetUri = targetUri,
+                localIp = ctx.localIp,
+                localPort = ctx.localPort,
+                callId = callId,
+                cseq = ctx.cseq.getAndIncrement(),
+                fromTag = fromTag,
+                body = cleanText
+            )
+            ctx.sendRaw(raw, "MESSAGE -> $targetUri")
+            withTimeoutOrNull(12_000L) {
+                pending.deferred.await()
+            } ?: Result.failure(IllegalStateException("Timed out waiting for SIP server reply."))
+        } catch (ex: Exception) {
+            Result.failure(ex)
+        } finally {
+            pendingSipMessages.remove(callId)
+        }
     }
 
     override suspend fun placeCall(
@@ -1025,7 +1112,9 @@ class KotlinSipEngine(
                     try {
                         ctx.udpSocket?.receive(packet) ?: break
                         val raw = String(packet.data, 0, packet.length, Charsets.UTF_8)
-                        if (raw.isNotBlank()) handleIncomingSip(ctx, raw)
+                        val srcAddr = packet.address
+                        val srcPort = packet.port
+                        if (raw.isNotBlank()) handleIncomingSip(ctx, raw, srcAddr, srcPort)
                     } catch (ex: Exception) {
                         if (!ctx.closed) {
                             updateAccountState(
@@ -1033,6 +1122,14 @@ class KotlinSipEngine(
                                 RegistrationStatus.FAILED,
                                 "UDP receive error: ${ex.message}"
                             )
+                            val acc = ctx.account
+                            val pwd = ctx.password
+                            scope.launch {
+                                delay(3000L)
+                                if (!ctx.closed && acc.isEnabled) {
+                                    registerAccount(acc, pwd)
+                                }
+                            }
                         }
                         break
                     }
@@ -1082,9 +1179,13 @@ class KotlinSipEngine(
 
     private fun startKeepAliveLoop(ctx: AccountTransportContext) {
         ctx.keepAliveJob = scope.launch {
-            val intervalMs = (settings.keepAliveIntervalSec.coerceIn(15, 120)) * 1000L
+            val intervalMs = if (ctx.account.transport == SipTransport.UDP) {
+                settings.keepAliveIntervalSec.coerceIn(15, 25) * 1000L
+            } else {
+                settings.keepAliveIntervalSec.coerceIn(15, 120) * 1000L
+            }
             var elapsed = 0L
-            val refreshMs = (ctx.account.registrationExpirySec.coerceAtLeast(60) * 800L)
+            val refreshMs = (ctx.account.registrationExpirySec.coerceAtLeast(60) * 750L)
             while (isActive && !ctx.closed) {
                 delay(intervalMs)
                 elapsed += intervalMs
@@ -1118,11 +1219,16 @@ class KotlinSipEngine(
         }
     }
 
-    private fun handleIncomingSip(ctx: AccountTransportContext, raw: String) {
+    private fun handleIncomingSip(
+        ctx: AccountTransportContext,
+        raw: String,
+        sourceAddress: InetAddress? = null,
+        sourcePort: Int? = null
+    ) {
         val msg = SipMessageCodec.parse(raw) ?: return
         when (msg) {
             is ParsedSipMessage.Response -> handleSipResponse(ctx, msg)
-            is ParsedSipMessage.Request -> handleSipRequest(ctx, msg)
+            is ParsedSipMessage.Request -> handleSipRequest(ctx, msg, sourceAddress, sourcePort)
         }
     }
 
@@ -1151,6 +1257,25 @@ class KotlinSipEngine(
             when (resp.statusCode) {
                 200 -> {
                     ctx.registerAuthAttempts = 0
+                    val contactEndpointChanged = ctx.account.transport == SipTransport.UDP &&
+                        (ctx.localIp != ctx.lastSentContactIp || ctx.localPort != ctx.lastSentContactPort)
+                    if (contactEndpointChanged && !ctx.contactSyncedForCurrentNat) {
+                        ctx.contactSyncedForCurrentNat = true
+                        val natSyncReg = SipMessageCodec.buildRegister(
+                            account = ctx.account,
+                            localIp = ctx.localIp,
+                            localPort = ctx.localPort,
+                            callId = ctx.regCallId,
+                            cseq = ctx.cseq.getAndIncrement(),
+                            fromTag = ctx.regFromTag,
+                            expiresSec = ctx.account.registrationExpirySec
+                        )
+                        runCatching {
+                            ctx.sendRaw(natSyncReg, "REGISTER (NAT Contact sync ${ctx.localIp}:${ctx.localPort})")
+                        }
+                    } else {
+                        ctx.contactSyncedForCurrentNat = false
+                    }
                     updateAccountState(
                         ctx.account.id,
                         RegistrationStatus.REGISTERED,
@@ -1329,6 +1454,51 @@ class KotlinSipEngine(
             return
         }
 
+        if (method == "MESSAGE") {
+            val pending = pendingSipMessages[sipCallId] ?: return
+            when (resp.statusCode) {
+                in 200..299 -> {
+                    pending.deferred.complete(Result.success(Unit))
+                }
+                401, 407 -> {
+                    val challenge = SipMessageCodec.parseChallenge(resp)
+                    if (challenge != null && pending.authAttempts < 2) {
+                        pending.authAttempts++
+                        val authHeader = SipMessageCodec.buildAuthorizationHeader(
+                            challenge = challenge,
+                            username = ctx.account.effectiveAuthUsername,
+                            password = ctx.password,
+                            method = "MESSAGE",
+                            digestUri = pending.targetUri
+                        )
+                        val retry = SipMessageCodec.buildMessage(
+                            account = ctx.account,
+                            targetUri = pending.targetUri,
+                            localIp = ctx.localIp,
+                            localPort = ctx.localPort,
+                            callId = pending.callId,
+                            cseq = ctx.cseq.getAndIncrement(),
+                            fromTag = pending.fromTag,
+                            body = pending.body,
+                            authHeader = authHeader
+                        )
+                        runCatching { ctx.sendRaw(retry, "MESSAGE (Auth #${pending.authAttempts})") }
+                            .onFailure { pending.deferred.complete(Result.failure(it)) }
+                    } else {
+                        pending.deferred.complete(
+                            Result.failure(IllegalStateException("SIP ${resp.statusCode} ${resp.reasonPhrase}"))
+                        )
+                    }
+                }
+                in 300..699 -> {
+                    pending.deferred.complete(
+                        Result.failure(IllegalStateException("SIP ${resp.statusCode} ${resp.reasonPhrase}"))
+                    )
+                }
+            }
+            return
+        }
+
         if (method == "INVITE") {
             val callCtx = activeCallContexts.values.firstOrNull { it.sipCallId == sipCallId } ?: return
             val remoteTag = SipMessageCodec.extractTag(resp.header("To"))
@@ -1487,7 +1657,12 @@ class KotlinSipEngine(
         }
     }
 
-    private fun handleSipRequest(ctx: AccountTransportContext, req: ParsedSipMessage.Request) {
+    private fun handleSipRequest(
+        ctx: AccountTransportContext,
+        req: ParsedSipMessage.Request,
+        sourceAddress: InetAddress? = null,
+        sourcePort: Int? = null
+    ) {
         val sipCallId = req.header("Call-ID").orEmpty()
         logSip("RX", ctx.account.accountName, "${req.method} ${req.requestUri}", req.raw)
 
@@ -1532,7 +1707,37 @@ class KotlinSipEngine(
                         contactUser = ctx.account.username,
                         sdpBody = answerSdp
                     )
-                    ctx.sendRaw(ok, "200 OK (re-INVITE)")
+                    ctx.sendRaw(ok, "200 OK (re-INVITE)", sourceAddress, sourcePort)
+                    return
+                }
+
+                // Immediately send 100 Trying so SIP servers/proxies do not retransmit or time out
+                val trying = SipMessageCodec.buildResponse(
+                    request = req,
+                    statusCode = 100,
+                    reasonPhrase = "Trying",
+                    localIp = ctx.localIp,
+                    localPort = ctx.localPort,
+                    transport = ctx.account.transport,
+                    toTag = null
+                )
+                ctx.sendRaw(trying, "100 Trying", sourceAddress, sourcePort)
+
+                // If another call is already active, reply 486 Busy Here cleanly
+                val hasAnotherActiveCall = activeCallContexts.values.any {
+                    it.sipCallId != sipCallId && it.session.state != CallState.ENDED
+                }
+                if (hasAnotherActiveCall) {
+                    val busy = SipMessageCodec.buildResponse(
+                        request = req,
+                        statusCode = 486,
+                        reasonPhrase = "Busy Here",
+                        localIp = ctx.localIp,
+                        localPort = ctx.localPort,
+                        transport = ctx.account.transport,
+                        toTag = SipMessageCodec.newTag()
+                    )
+                    ctx.sendRaw(busy, "486 Busy Here", sourceAddress, sourcePort)
                     return
                 }
 
@@ -1559,7 +1764,7 @@ class KotlinSipEngine(
                     toTag = toTag,
                     contactUser = ctx.account.username
                 )
-                ctx.sendRaw(ringing, "180 Ringing")
+                ctx.sendRaw(ringing, "180 Ringing", sourceAddress, sourcePort)
 
                 val callId = UUID.randomUUID().toString()
                 val session = ActiveCallSession(
@@ -1602,7 +1807,7 @@ class KotlinSipEngine(
                         transport = ctx.account.transport,
                         toTag = SipMessageCodec.extractTag(req.header("To")) ?: SipMessageCodec.newTag()
                     )
-                    ctx.sendRaw(notFound, "481 Call Does Not Exist (UPDATE)")
+                    ctx.sendRaw(notFound, "481 Call Does Not Exist (UPDATE)", sourceAddress, sourcePort)
                     return
                 }
                 val sdp = if (req.body.isNotBlank()) SipMessageCodec.parseSdp(req.body) else null
@@ -1641,7 +1846,7 @@ class KotlinSipEngine(
                     contactUser = ctx.account.username,
                     sdpBody = answerSdp
                 )
-                ctx.sendRaw(ok, "200 OK (UPDATE)")
+                ctx.sendRaw(ok, "200 OK (UPDATE)", sourceAddress, sourcePort)
             }
 
             "BYE", "CANCEL" -> {
@@ -1654,7 +1859,7 @@ class KotlinSipEngine(
                     transport = ctx.account.transport,
                     toTag = SipMessageCodec.extractTag(req.header("To"))
                 )
-                ctx.sendRaw(ok, "200 OK (${req.method})")
+                ctx.sendRaw(ok, "200 OK (${req.method})", sourceAddress, sourcePort)
                 val callCtx = activeCallContexts.values.firstOrNull { it.sipCallId == sipCallId }
                 if (callCtx != null) {
                     val outcome = when {
@@ -1679,7 +1884,22 @@ class KotlinSipEngine(
                     transport = ctx.account.transport,
                     toTag = SipMessageCodec.extractTag(req.header("To")) ?: SipMessageCodec.newTag()
                 )
-                ctx.sendRaw(ok, "200 OK (${req.method})")
+                ctx.sendRaw(ok, "200 OK (${req.method})", sourceAddress, sourcePort)
+                if (req.method == "MESSAGE" && req.body.isNotBlank()) {
+                    val fromHeader = req.header("From")
+                    val senderUri = SipMessageCodec.extractUri(fromHeader) ?: req.requestUri
+                    val senderDisplay = SipMessageCodec.extractDisplayName(fromHeader)
+                    _incomingMessages.tryEmit(
+                        IncomingSipMessage(
+                            accountId = ctx.account.id,
+                            accountName = ctx.account.accountName,
+                            senderUri = senderUri,
+                            senderDisplayName = senderDisplay,
+                            body = req.body.trim(),
+                            timestampMs = System.currentTimeMillis()
+                        )
+                    )
+                }
                 if (req.method == "NOTIFY" && req.body.contains("200 OK", ignoreCase = true)) {
                     activeCallContexts.values.firstOrNull { it.sipCallId == sipCallId }?.let { callCtx ->
                         terminateCallFromRemote(callCtx, "Transfer completed (200 OK)", CallOutcome.ANSWERED)

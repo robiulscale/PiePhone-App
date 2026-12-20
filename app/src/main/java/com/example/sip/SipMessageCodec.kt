@@ -224,8 +224,8 @@ object SipMessageCodec {
             append("CSeq: $cseq REGISTER\r\n")
             append("Contact: $contactUri;expires=$expiresSec\r\n")
             append("Expires: $expiresSec\r\n")
-            append("Allow: INVITE, ACK, CANCEL, BYE, OPTIONS, INFO, REFER, NOTIFY, UPDATE\r\n")
-            append("User-Agent: MySoftphone/1.0 (Android)\r\n")
+            append("Allow: INVITE, ACK, CANCEL, BYE, OPTIONS, INFO, REFER, NOTIFY, UPDATE, MESSAGE\r\n")
+            append("User-Agent: PiPhone/1.0 (Android)\r\n")
             if (!authHeader.isNullOrBlank()) {
                 append("$authHeader\r\n")
             }
@@ -251,8 +251,46 @@ object SipMessageCodec {
             append("To: <sip:${account.domain}>\r\n")
             append("Call-ID: $callId\r\n")
             append("CSeq: $cseq OPTIONS\r\n")
-            append("User-Agent: MySoftphone/1.0 (Android)\r\n")
+            append("User-Agent: PiPhone/1.0 (Android)\r\n")
             append("Content-Length: 0\r\n\r\n")
+        }
+    }
+
+    fun buildMessage(
+        account: SipAccount,
+        targetUri: String,
+        localIp: String,
+        localPort: Int,
+        callId: String,
+        cseq: Int,
+        fromTag: String,
+        body: String,
+        authHeader: String? = null
+    ): String {
+        val transportStr = account.transport.label
+        val branch = newBranch()
+        val rawDisplay = account.displayName.replace("\"", "").trim()
+        val fromHeaderValue = if (rawDisplay.isNotBlank() && rawDisplay != account.username) {
+            "\"$rawDisplay\" <${account.aorUri}>"
+        } else {
+            "<${account.aorUri}>"
+        }
+        val bodyBytes = body.toByteArray(Charsets.UTF_8)
+        return buildString {
+            append("MESSAGE $targetUri SIP/2.0\r\n")
+            append("Via: SIP/2.0/$transportStr $localIp:$localPort;rport;branch=$branch\r\n")
+            append("Max-Forwards: 70\r\n")
+            append("From: $fromHeaderValue;tag=$fromTag\r\n")
+            append("To: <$targetUri>\r\n")
+            append("Call-ID: $callId\r\n")
+            append("CSeq: $cseq MESSAGE\r\n")
+            append("User-Agent: PiPhone/1.0 (Android)\r\n")
+            if (!authHeader.isNullOrBlank()) {
+                append("$authHeader\r\n")
+            }
+            append("Content-Type: text/plain; charset=UTF-8\r\n")
+            append("Content-Length: ${bodyBytes.size}\r\n\r\n")
+            append(body)
         }
     }
 
@@ -282,9 +320,9 @@ object SipMessageCodec {
             append("Call-ID: $callId\r\n")
             append("CSeq: $cseq INVITE\r\n")
             append("Contact: $contactUri\r\n")
-            append("Allow: INVITE, ACK, CANCEL, BYE, OPTIONS, INFO, REFER, NOTIFY, UPDATE\r\n")
+            append("Allow: INVITE, ACK, CANCEL, BYE, OPTIONS, INFO, REFER, NOTIFY, UPDATE, MESSAGE\r\n")
             append("Supported: replaces\r\n")
-            append("User-Agent: MySoftphone/1.0 (Android)\r\n")
+            append("User-Agent: PiPhone/1.0 (Android)\r\n")
             if (!authHeader.isNullOrBlank()) {
                 append("$authHeader\r\n")
             }

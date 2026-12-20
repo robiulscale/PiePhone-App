@@ -103,7 +103,6 @@ fun ContactsScreen(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     var query by remember { mutableStateOf("") }
-    var showSearch by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
 
     fun copyPhoneNumber(rawNumber: String) {
@@ -197,21 +196,6 @@ fun ContactsScreen(
                         modifier = Modifier.size(20.dp)
                     )
                 }
-                LiquidGlassCircleButton(
-                    size = 42.dp,
-                    onClick = {
-                        showSearch = !showSearch
-                        if (!showSearch) query = ""
-                    },
-                    modifier = Modifier.testTag("contacts_search_toggle")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Search,
-                        contentDescription = "Search contacts",
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
                 Box {
                     LiquidGlassCircleButton(
                         size = 42.dp,
@@ -258,56 +242,53 @@ fun ContactsScreen(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            AnimatedVisibility(
-                visible = showSearch,
-                enter = fadeIn(tween(150)),
-                exit = fadeOut(tween(120))
-            ) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 10.dp)
-                        .testTag("contacts_search_input"),
-                    placeholder = { Text("Search contacts or numbers…") },
-                    leadingIcon = {
-                        IconButton(
-                            onClick = {
-                                showSearch = false
-                                query = ""
-                            },
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close search")
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp)
+                    .testTag("contacts_search_input"),
+                placeholder = { Text("Search contacts or numbers...") },
+                leadingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Clear search"
+                            )
                         }
-                    },
-                    trailingIcon = {
-                        if (query.isNotEmpty()) {
-                            IconButton(
-                                onClick = { query = "" },
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Icon(Icons.Filled.Close, contentDescription = "Clear search")
-                            }
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.Search,
+                            contentDescription = "Search contacts"
+                        )
+                    }
+                },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Clear search")
                         }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(24.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-                        focusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        unfocusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        focusedLeadingIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        unfocusedLeadingIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        focusedTrailingIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        unfocusedTrailingIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        focusedContainerColor = glassContainerColor(elevated = true),
-                        unfocusedContainerColor = glassContainerColor(elevated = false)
-                    )
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(28.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                    focusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unfocusedPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    focusedLeadingIconColor = MaterialTheme.colorScheme.onSurface,
+                    unfocusedLeadingIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    focusedTrailingIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unfocusedTrailingIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    focusedBorderColor = Color(0xFF3B82F6),
+                    unfocusedBorderColor = Color(0xFF3B82F6).copy(alpha = 0.85f),
+                    focusedContainerColor = Color(0xFF0A1628).copy(alpha = 0.88f),
+                    unfocusedContainerColor = Color(0xFF071222).copy(alpha = 0.82f)
                 )
-            }
+            )
 
             if (!hasContactsPermission) {
                 EmptyStatePanel(

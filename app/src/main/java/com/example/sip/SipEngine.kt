@@ -26,6 +26,15 @@ data class CompletedCallRecord(
     val recordingPath: String? = null
 )
 
+data class IncomingSipMessage(
+    val accountId: Long,
+    val accountName: String,
+    val senderUri: String,
+    val senderDisplayName: String,
+    val body: String,
+    val timestampMs: Long
+)
+
 /**
  * Clean abstraction separating Compose UI & ViewModel from the underlying SIP engine
  * (currently KotlinSipEngine using real RFC 3261/SDP/STUN/RTP sockets; can also wrap PJSUA2 JNI).
@@ -36,6 +45,7 @@ interface SipEngine {
     val heldCalls: StateFlow<List<ActiveCallSession>>
     val diagnosticLogs: StateFlow<List<SipDiagnosticLog>>
     val completedCalls: SharedFlow<CompletedCallRecord>
+    val incomingMessages: SharedFlow<IncomingSipMessage>
     val micRecoveryRequests: SharedFlow<Unit>
 
     fun updateSettings(settings: SoftphoneSettings)
@@ -43,6 +53,7 @@ interface SipEngine {
     suspend fun registerAccount(account: SipAccount, password: String)
     suspend fun unregisterAccount(accountId: Long)
     suspend fun placeCall(account: SipAccount, password: String, target: String, isVideo: Boolean): Result<String>
+    suspend fun sendSipMessage(account: SipAccount, password: String, target: String, text: String): Result<Unit>
     suspend fun answerCall(callId: String, isVideo: Boolean)
     suspend fun rejectCall(callId: String)
     suspend fun endCall(callId: String)

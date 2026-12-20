@@ -467,11 +467,11 @@ private fun AdminConsoleBody(
                 configState = configState,
                 noticesState = noticesState,
                 isSaving = isSaving,
-                onSendNotice = { title, body, url, urgent, clearInputs ->
-                    viewModel.publishNotice(title, body, url, urgent, clearInputs)
+                onSendNotice = { title, body, url, actionLabel, urgent, clearInputs ->
+                    viewModel.publishNotice(title, body, url, actionLabel, urgent, clearInputs)
                 },
-                onEditNotice = { id, title, body, url, urgent, done ->
-                    viewModel.updateNotice(id, title, body, url, urgent, done)
+                onEditNotice = { id, title, body, url, actionLabel, urgent, done ->
+                    viewModel.updateNotice(id, title, body, url, actionLabel, urgent, done)
                 },
                 onTogglePublished = { viewModel.toggleNoticePublished(it) },
                 onDeleteNotice = { viewModel.deleteNotice(it.id) },
@@ -589,8 +589,8 @@ private fun BroadcastNoticesTab(
     configState: RemoteUiState<RemoteAppConfig?>,
     noticesState: RemoteUiState<List<BroadcastNotice>>,
     isSaving: Boolean,
-    onSendNotice: (String, String, String, Boolean, () -> Unit) -> Unit,
-    onEditNotice: (String, String, String, String, Boolean, () -> Unit) -> Unit,
+    onSendNotice: (String, String, String, String, Boolean, () -> Unit) -> Unit,
+    onEditNotice: (String, String, String, String, String, Boolean, () -> Unit) -> Unit,
     onTogglePublished: (BroadcastNotice) -> Unit,
     onDeleteNotice: (BroadcastNotice) -> Unit,
     onSaveNoticeAndMaintenance: (
@@ -606,6 +606,7 @@ private fun BroadcastNoticesTab(
     var title by remember { mutableStateOf("") }
     var body by remember { mutableStateOf("") }
     var actionUrl by remember { mutableStateOf("") }
+    var actionLabel by remember { mutableStateOf("Update") }
     var urgent by remember { mutableStateOf(false) }
     var editingNotice by remember { mutableStateOf<BroadcastNotice?>(null) }
 
@@ -669,6 +670,24 @@ private fun BroadcastNoticesTab(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                Text(
+                    text = "Button Label shown to users",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf("Update", "Open", "Learn More").forEach { option ->
+                        FilterChip(
+                            selected = actionLabel == option,
+                            onClick = { actionLabel = option },
+                            label = { Text(option) },
+                            modifier = Modifier.testTag("admin_notice_action_${option.lowercase().replace(' ', '_')}")
+                        )
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -688,10 +707,11 @@ private fun BroadcastNoticesTab(
                     }
                     Button(
                         onClick = {
-                            onSendNotice(title, body, actionUrl, urgent) {
+                            onSendNotice(title, body, actionUrl, actionLabel, urgent) {
                                 title = ""
                                 body = ""
                                 actionUrl = ""
+                                actionLabel = "Update"
                                 urgent = false
                             }
                         },
@@ -773,7 +793,12 @@ private fun BroadcastNoticesTab(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = if (item.published) "Live on all phones" else "Paused",
+                                        text = buildString {
+                                            append(if (item.published) "Live on all phones" else "Paused")
+                                            if (item.actionUrl.isNotBlank()) {
+                                                append(" • Button: ${item.actionLabel.ifBlank { "Open" }}")
+                                            }
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (item.published) EmeraldCall else AmberWarning
                                     )
@@ -941,6 +966,15 @@ private fun BroadcastNoticesTab(
         var editTitle by remember(target) { mutableStateOf(target.title) }
         var editBody by remember(target) { mutableStateOf(target.body) }
         var editUrl by remember(target) { mutableStateOf(target.actionUrl) }
+        var editActionLabel by remember(target) {
+            mutableStateOf(
+                when (target.actionLabel.trim().lowercase()) {
+                    "update" -> "Update"
+                    "learn more", "learn_more" -> "Learn More"
+                    else -> "Open"
+                }
+            )
+        }
         var editUrgent by remember(target) { mutableStateOf(target.priority == "urgent") }
         AlertDialog(
             onDismissRequest = { editingNotice = null },
@@ -969,6 +1003,20 @@ private fun BroadcastNoticesTab(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Text(
+                        text = "Button Label",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("Update", "Open", "Learn More").forEach { option ->
+                            FilterChip(
+                                selected = editActionLabel == option,
+                                onClick = { editActionLabel = option },
+                                label = { Text(option) }
+                            )
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(selected = !editUrgent, onClick = { editUrgent = false }, label = { Text("Normal") })
                         FilterChip(selected = editUrgent, onClick = { editUrgent = true }, label = { Text("Urgent") })
@@ -978,7 +1026,7 @@ private fun BroadcastNoticesTab(
             confirmButton = {
                 Button(
                     onClick = {
-                        onEditNotice(target.id, editTitle, editBody, editUrl, editUrgent) {
+                        onEditNotice(target.id, editTitle, editBody, editUrl, editActionLabel, editUrgent) {
                             editingNotice = null
                         }
                     },

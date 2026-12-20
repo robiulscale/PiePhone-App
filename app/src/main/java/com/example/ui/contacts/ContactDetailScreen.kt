@@ -5,7 +5,6 @@ import android.content.ClipboardManager
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.provider.ContactsContract
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -37,7 +36,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.CallMade
 import androidx.compose.material.icons.automirrored.filled.CallMissed
 import androidx.compose.material.icons.automirrored.filled.CallReceived
-import androidx.compose.material.icons.automirrored.filled.Message
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Dialpad
@@ -144,18 +142,6 @@ fun ContactDetailScreen(
     val avatarColors = DETAIL_AVATAR_COLORS[abs(contact.displayName.hashCode()) % DETAIL_AVATAR_COLORS.size]
     val firstChar = contact.displayName.firstOrNull()
     val hasLetter = firstChar != null && firstChar.isLetter()
-
-    fun openSms(number: String) {
-        if (number.isBlank()) return
-        runCatching {
-            val smsIntent = Intent(Intent.ACTION_SENDTO).apply {
-                data = Uri.parse("smsto:${Uri.encode(number)}")
-            }
-            context.startActivity(smsIntent)
-        }.onFailure {
-            Toast.makeText(context, "No messaging app found on this device.", Toast.LENGTH_SHORT).show()
-        }
-    }
 
     fun openContactEditor() {
         val numericId = contact.id.toLongOrNull()
@@ -322,7 +308,7 @@ fun ContactDetailScreen(
 
                             Spacer(modifier = Modifier.height(22.dp))
 
-                            // Call | Message | Video Action Circles
+                            // Call | Video Action Circles
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceEvenly,
@@ -335,14 +321,6 @@ fun ContactDetailScreen(
                                     enabled = primaryNumber.isNotBlank(),
                                     tag = "contact_detail_call",
                                     onClick = { onCallClick(primaryNumber) }
-                                )
-                                DetailCircleAction(
-                                    icon = Icons.AutoMirrored.Filled.Message,
-                                    label = "Message",
-                                    containerColor = Color(0xFF3B82F6),
-                                    enabled = primaryNumber.isNotBlank(),
-                                    tag = "contact_detail_message",
-                                    onClick = { openSms(primaryNumber) }
                                 )
                                 DetailCircleAction(
                                     icon = Icons.Filled.Videocam,
@@ -416,16 +394,6 @@ fun ContactDetailScreen(
                                                 fontFamily = JetBrainsMono
                                             ),
                                             color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = { openSms(num) },
-                                        modifier = Modifier.size(48.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.Message,
-                                            contentDescription = "Message $num",
-                                            tint = Color(0xFF3B82F6)
                                         )
                                     }
                                     IconButton(

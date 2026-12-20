@@ -75,7 +75,7 @@ internal fun FeatureVisibilityTab(
                 mutableStateOf(existing?.voiceChangerVisible ?: true)
             }
             var portalUrl by remember(existing) {
-                mutableStateOf(existing?.portalUrl ?: "https://amarip.net")
+                mutableStateOf(existing?.portalUrl ?: "")
             }
             var balanceCheckerVisible by remember(existing) {
                 mutableStateOf(existing?.balanceCheckerVisible ?: true)

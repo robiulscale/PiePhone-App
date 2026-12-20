@@ -57,7 +57,8 @@ object BroadcastNotificationHelper {
                     notificationId = ("notice_" + notice.id).hashCode(),
                     title = notice.title,
                     body = notice.body,
-                    actionUrl = notice.actionUrl
+                    actionUrl = notice.actionUrl,
+                    actionLabel = notice.actionLabel.ifBlank { "Open" }
                 )
             }
         }
@@ -96,6 +97,7 @@ object BroadcastNotificationHelper {
                 title = title,
                 body = body,
                 actionUrl = config.updateUrl,
+                actionLabel = "Update",
                 isUpdateNotification = true
             )
             prefs.edit().putLong(KEY_LAST_NOTIFIED_VERSION, config.latestVersionCode).apply()
@@ -113,7 +115,8 @@ object BroadcastNotificationHelper {
                     notificationId = 8002,
                     title = config.announcementTitle.ifBlank { "Pi Phone Notice" },
                     body = config.announcementBody,
-                    actionUrl = ""
+                    actionUrl = "",
+                    actionLabel = config.announcementActionLabel.ifBlank { "Open" }
                 )
                 prefs.edit().putString(KEY_LAST_ANNOUNCEMENT_SIG, sig).apply()
             }
@@ -126,6 +129,7 @@ object BroadcastNotificationHelper {
         title: String,
         body: String,
         actionUrl: String,
+        actionLabel: String = "Open",
         isUpdateNotification: Boolean = false
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -136,7 +140,9 @@ object BroadcastNotificationHelper {
             if (!granted) return
         }
 
-        val isDirectUpdateLink = InAppUpdateManager.isDirectInAppUpdateUrl(actionUrl)
+        val cleanLabel = actionLabel.ifBlank { "Open" }
+        val isDirectUpdateLink = InAppUpdateManager.isDirectInAppUpdateUrl(actionUrl) ||
+            cleanLabel.equals("Update", ignoreCase = true)
         val openInAppUpdater = (isUpdateNotification || isDirectUpdateLink) &&
             (actionUrl.startsWith("https://", ignoreCase = true) || actionUrl.startsWith("http://", ignoreCase = true))
 
@@ -178,7 +184,7 @@ object BroadcastNotificationHelper {
                 inAppUpdateIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            builder.addAction(0, if (isUpdateNotification) "Update Now" else "Update / Open", inAppPending)
+            builder.addAction(0, cleanLabel, inAppPending)
         } else if (actionUrl.startsWith("https://") || actionUrl.startsWith("http://")) {
             val urlIntent = Intent(Intent.ACTION_VIEW, Uri.parse(actionUrl)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -189,7 +195,7 @@ object BroadcastNotificationHelper {
                 urlIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            builder.addAction(0, "Open", urlPending)
+            builder.addAction(0, cleanLabel, urlPending)
         }
 
         runCatching {

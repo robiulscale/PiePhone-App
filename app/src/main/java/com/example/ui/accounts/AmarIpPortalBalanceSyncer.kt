@@ -17,7 +17,16 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import kotlin.coroutines.resume
 
-const val DEFAULT_AMARIP_PORTAL_URL = "https://amarip.net"
+val DEFAULT_AMARIP_PORTAL_URL: String
+    get() {
+        val raw = com.example.BuildConfig.DEFAULT_PORTAL_URL.trim()
+        if (raw.isBlank() || raw.contains("your_", ignoreCase = true)) return ""
+        return if (raw.startsWith("https://", ignoreCase = true) || raw.startsWith("http://", ignoreCase = true)) {
+            raw
+        } else {
+            "https://$raw"
+        }
+    }
 
 class PortalCredentialBridge(
     private val onCredentialsCaptured: (String, String) -> Unit
@@ -35,13 +44,8 @@ class PortalCredentialBridge(
 fun normalizePortalUrl(raw: String?): String {
     val trimmed = raw?.trim().orEmpty()
     if (trimmed.isBlank()) return DEFAULT_AMARIP_PORTAL_URL
-    val lower = trimmed.lowercase().trimEnd('/')
     return when {
-        lower == "https://amarip.net" ||
-            lower == "http://amarip.net" ||
-            lower == "https://amarip.net/#profile" ||
-            lower == "http://amarip.net/#profile" -> DEFAULT_AMARIP_PORTAL_URL
-        trimmed.startsWith("https://") || trimmed.startsWith("http://") -> trimmed
+        trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true) -> trimmed
         else -> "https://$trimmed"
     }
 }

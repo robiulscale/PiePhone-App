@@ -120,13 +120,14 @@ class AdminPanelViewModel(
         title: String,
         body: String,
         actionUrl: String,
+        actionLabel: String = "Open",
         urgent: Boolean,
         onPublished: () -> Unit
     ) {
         if (currentUserId.isBlank()) return
         viewModelScope.launch {
             _isSaving.value = true
-            val result = repository.publishNotice(title, body, actionUrl, urgent)
+            val result = repository.publishNotice(title, body, actionUrl, actionLabel, urgent)
             _isSaving.value = false
             result.onSuccess {
                 _statusMessage.value = "Notification pushed to all Pi Phone devices."
@@ -142,13 +143,14 @@ class AdminPanelViewModel(
         title: String,
         body: String,
         actionUrl: String,
+        actionLabel: String = "Open",
         urgent: Boolean,
         onUpdated: () -> Unit
     ) {
         if (currentUserId.isBlank()) return
         viewModelScope.launch {
             _isSaving.value = true
-            val result = repository.updateNotice(noticeId, title, body, actionUrl, urgent)
+            val result = repository.updateNotice(noticeId, title, body, actionUrl, actionLabel, urgent)
             _isSaving.value = false
             result.onSuccess {
                 _statusMessage.value = "Notice updated across all devices."
@@ -363,7 +365,7 @@ class AdminPanelViewModel(
             _isSaving.value = true
             val current = (configState.value as? RemoteUiState.Success)?.data ?: RemoteAppConfig()
             val updated = current.copy(
-                portalUrl = portalUrl.trim().ifBlank { "https://amarip.net" },
+                portalUrl = portalUrl.trim(),
                 balanceCheckerVisible = balanceCheckerVisible,
                 voiceChangerVisible = voiceChangerVisible,
                 developerSectionVisible = developerSectionVisible,

@@ -971,35 +971,69 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                         )
                     }
 
-                    cfg != null &&
-                        updateSig != null &&
-                        !isAdminOrPublisher &&
-                        (
-                            cfg.forceUpdate ||
-                                pendingInAppUpdateTrigger ||
-                                inAppUpdateState !is InAppUpdateState.Idle ||
-                                !RemoteBannerPrefs.isWithinCooldown(updateSig, dismissedUpdate, bannerClockMs)
-                            ) -> {
-                        val hasLink = cfg.updateUrl.startsWith("http", ignoreCase = true)
-                        val canSkip = !cfg.forceUpdate
+                    inAppUpdateState !is InAppUpdateState.Idle -> {
                         val updateState = inAppUpdateState
-                        val primaryButtonLabel = when {
-                            !hasLink -> null
-                            updateState is InAppUpdateState.Resolving -> "Preparing…"
-                            updateState is InAppUpdateState.Downloading ->
+                        val isDownloadingNow = updateState is InAppUpdateState.Resolving ||
+                            updateState is InAppUpdateState.Downloading
+                        val primaryButtonLabel = when (updateState) {
+                            is InAppUpdateState.Resolving -> "Preparing…"
+                            is InAppUpdateState.Downloading ->
                                 updateState.progressPercent?.let { "Downloading $it%" } ?: "Downloading…"
-                            updateState is InAppUpdateState.ReadyToInstall -> "Update"
-                            updateState is InAppUpdateState.Error -> "Retry Update"
-                            else -> "Update Now"
+                            is InAppUpdateState.ReadyToInstall -> "Install Update"
+                            is InAppUpdateState.Error -> "Retry Update"
+                            else -> "Update"
                         }
                         val primaryButtonIcon = when (updateState) {
                             is InAppUpdateState.ReadyToInstall -> Icons.Filled.SystemUpdate
                             is InAppUpdateState.Error -> Icons.Filled.Refresh
                             else -> Icons.Filled.Download
                         }
-                        val isDownloadingNow = updateState is InAppUpdateState.Resolving ||
-                            updateState is InAppUpdateState.Downloading
+                        CenterRemoteModalBanner(
+                            icon = Icons.Filled.SystemUpdate,
+                            badgeText = when (updateState) {
+                                is InAppUpdateState.Downloading -> "Updating"
+                                is InAppUpdateState.ReadyToInstall -> "Ready"
+                                else -> "Update"
+                            },
+                            title = when (updateState) {
+                                is InAppUpdateState.ReadyToInstall -> "Update Ready to Install"
+                                is InAppUpdateState.Error -> "Update Download Failed"
+                                else -> "Downloading Pi Phone Update"
+                            },
+                            body = when (updateState) {
+                                is InAppUpdateState.ReadyToInstall ->
+                                    "Tap Install Update to upgrade Pi Phone right here without opening any browser."
+                                is InAppUpdateState.Error -> updateState.message
+                                else -> "Please wait while Pi Phone downloads and prepares your update inside the app."
+                            },
+                            primaryLabel = primaryButtonLabel,
+                            primaryIcon = primaryButtonIcon,
+                            primaryEnabled = !isDownloadingNow,
+                            onPrimary = {
+                                when (updateState) {
+                                    is InAppUpdateState.ReadyToInstall -> viewModel.installDownloadedUpdate()
+                                    is InAppUpdateState.Error -> viewModel.retryInAppUpdate()
+                                    else -> Unit
+                                }
+                            },
+                            skipLabel = if (isDownloadingNow) "Cancel" else "Close",
+                            onSkip = { viewModel.cancelInAppUpdate() },
+                            inAppUpdateState = updateState,
+                            showAdminButton = false,
+                            onOpenAdmin = { showAdminFromPaywall = true }
+                        )
+                    }
 
+                    cfg != null &&
+                        updateSig != null &&
+                        !isAdminOrPublisher &&
+                        (
+                            cfg.forceUpdate ||
+                                pendingInAppUpdateTrigger ||
+                                !RemoteBannerPrefs.isWithinCooldown(updateSig, dismissedUpdate, bannerClockMs)
+                            ) -> {
+                        val hasLink = cfg.updateUrl.startsWith("http", ignoreCase = true)
+                        val canSkip = !cfg.forceUpdate
                         CenterRemoteModalBanner(
                             icon = Icons.Filled.SystemUpdate,
                             badgeText = "v${cfg.latestVersionName}",
@@ -1009,40 +1043,29 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                             body = cfg.updateMessage.ifBlank {
                                 "A new version of Pi Phone is ready. Please update to continue using Pi Phone."
                             },
-                            primaryLabel = primaryButtonLabel,
-                            primaryIcon = primaryButtonIcon,
-                            primaryEnabled = !isDownloadingNow,
+                            primaryLabel = if (hasLink) "Update Now" else null,
+                            primaryIcon = Icons.Filled.Download,
+                            primaryEnabled = true,
                             onPrimary = {
                                 if (hasLink) {
-                                    when (updateState) {
-                                        is InAppUpdateState.ReadyToInstall -> viewModel.installDownloadedUpdate()
-                                        else -> viewModel.startInAppUpdate(cfg.updateUrl, cfg.latestVersionName)
-                                    }
+                                    viewModel.startInAppUpdate(cfg.updateUrl, cfg.latestVersionName)
                                 }
                             },
-                            skipLabel = when {
-                                isDownloadingNow && canSkip -> "Cancel"
-                                canSkip -> "Skip"
-                                else -> null
-                            },
+                            skipLabel = if (canSkip) "Skip" else null,
                             onSkip = if (canSkip) {
                                 {
-                                    if (isDownloadingNow) {
-                                        viewModel.cancelInAppUpdate()
-                                    } else {
-                                        val now = System.currentTimeMillis()
-                                        bannerClockMs = now
-                                        dismissedUpdate = RemoteBannerPrefs.markUpdateDismissed(
-                                            context,
-                                            updateSig,
-                                            now
-                                        )
-                                    }
+                                    val now = System.currentTimeMillis()
+                                    bannerClockMs = now
+                                    dismissedUpdate = RemoteBannerPrefs.markUpdateDismissed(
+                                        context,
+                                        updateSig,
+                                        now
+                                    )
                                 }
                             } else {
                                 null
                             },
-                            inAppUpdateState = if (hasLink) updateState else InAppUpdateState.Idle,
+                            inAppUpdateState = InAppUpdateState.Idle,
                             showAdminButton = false,
                             onOpenAdmin = { showAdminFromPaywall = true }
                         )
@@ -1050,18 +1073,20 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
 
                     latestNotice != null &&
                         latestNoticeToken != null &&
-                        inAppUpdateState is InAppUpdateState.Idle &&
                         !RemoteBannerPrefs.isNoticeWithinCooldown(dismissedNoticesMap, latestNoticeToken, bannerClockMs) -> {
-                        val hasLink = latestNotice.actionUrl.startsWith("http")
+                        val hasLink = latestNotice.actionUrl.startsWith("http", ignoreCase = true)
+                        val buttonText = latestNotice.actionLabel.ifBlank { "Open" }
+                        val forceInAppUpdater = buttonText.equals("Update", ignoreCase = true) ||
+                            InAppUpdateManager.isDirectInAppUpdateUrl(latestNotice.actionUrl)
                         CenterRemoteModalBanner(
                             icon = Icons.Filled.NotificationsActive,
                             badgeText = if (latestNotice.priority == "urgent") "Important" else "Notice",
                             title = latestNotice.title,
                             body = latestNotice.body,
-                            primaryLabel = if (hasLink) "Update / Open" else null,
+                            primaryLabel = if (hasLink) buttonText else null,
                             onPrimary = {
                                 if (hasLink) {
-                                    if (InAppUpdateManager.isDirectInAppUpdateUrl(latestNotice.actionUrl)) {
+                                    if (forceInAppUpdater) {
                                         viewModel.startInAppUpdate(
                                             latestNotice.actionUrl,
                                             cfg?.latestVersionName ?: BuildConfig.VERSION_NAME

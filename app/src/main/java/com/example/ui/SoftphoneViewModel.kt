@@ -488,6 +488,10 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
                 refreshRecordings()
                 refreshDeviceCallLog()
                 updateForegroundServiceState(activeCall.value)
+                // Automatically sync balance in the background right after a SIP call ends
+                if (record.outcome == CallOutcome.ANSWERED || record.durationSec > 0) {
+                    schedulePostCallBalanceSync(record.accountId)
+                }
             }
         }
 
@@ -1179,16 +1183,87 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
             lower.contains("/api/")
     }
 
+    private fun resolvePortalUrlForAccount(account: SipAccount): String {
+        val remoteOverride = remoteConfig.value?.portalUrl?.trim().orEmpty()
+            .takeIf { it.startsWith("https://") || it.startsWith("http://") }
+        return remoteOverride
+            ?: account.balanceApiUrl.trim().takeIf { it.startsWith("https://") || it.startsWith("http://") }
+            ?: DEFAULT_AMARIP_PORTAL_URL
+    }
+
+    private fun schedulePostCallBalanceSync(accountId: Long) {
+        if (!_isNetworkOnline.value) return
+        val account = accounts.value.firstOrNull { it.id == accountId }
+            ?: getSelectedAccount()
+            ?: return
+        val portalUrl = resolvePortalUrlForAccount(account)
+        val hasDirectApi = isDirectBalanceApiUrl(account.balanceApiUrl)
+        if (!hasDirectApi && portalUrl.isBlank()) return
+        val prevBalance = accountStates.value[account.id]?.accountBalance
+        viewModelScope.launch {
+            delay(1800L)
+            val firstResult = syncBalanceOnceSilently(account, portalUrl, hasDirectApi)
+            if (!firstResult.isNullOrBlank() && firstResult != prevBalance) {
+                updateAccountBalanceFromPortal(account.id, firstResult, silent = true)
+                _uiMessages.tryEmit("Balance updated: $firstResult")
+                return@launch
+            }
+            if (!firstResult.isNullOrBlank()) {
+                updateAccountBalanceFromPortal(account.id, firstResult, silent = true)
+            }
+            // Retry once after 4.5s in case carrier CDR deduction lags briefly
+            delay(4500L)
+            if (!_isNetworkOnline.value) return@launch
+            val secondResult = syncBalanceOnceSilently(account, portalUrl, hasDirectApi)
+            if (!secondResult.isNullOrBlank()) {
+                updateAccountBalanceFromPortal(account.id, secondResult, silent = true)
+                if (secondResult != prevBalance) {
+                    _uiMessages.tryEmit("Balance updated: $secondResult")
+                }
+            }
+        }
+    }
+
+    private suspend fun syncBalanceOnceSilently(
+        account: SipAccount,
+        portalUrl: String,
+        hasDirectApi: Boolean
+    ): String? {
+        if (hasDirectApi) {
+            val resolvedUrl = account.balanceApiUrl.trim()
+                .replace("{username}", account.username)
+                .replace("{domain}", account.domain)
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    val req = Request.Builder().url(resolvedUrl).get().build()
+                    balanceHttpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use null
+                        val body = resp.body?.string()?.trim().orEmpty()
+                        parseBalanceResponse(body, account.balanceCurrency)
+                    }
+                }.getOrNull()
+            }
+        }
+        lastPortalSyncAtMs = System.currentTimeMillis()
+        return AmarIpPortalBalanceSyncer.syncBalanceInBackground(
+            context = app,
+            portalUrl = portalUrl,
+            defaultCurrency = account.balanceCurrency,
+            secretStore = repository.secretStore
+        )
+    }
+
     private fun syncPortalAccountBalance(account: SipAccount, silent: Boolean) {
         if (!_isNetworkOnline.value) {
             if (!silent) _uiMessages.tryEmit("Internet connection required to sync balance.")
             return
         }
+        val portalUrl = resolvePortalUrlForAccount(account)
+        if (portalUrl.isBlank()) {
+            if (!silent) _uiMessages.tryEmit("Configure Balance Portal URL in Admin Panel or account settings.")
+            return
+        }
         viewModelScope.launch {
-            val remoteOverride = remoteConfig.value?.portalUrl?.trim().orEmpty()
-                .takeIf { it.startsWith("https://") || it.startsWith("http://") }
-            val portalUrl = remoteOverride
-                ?: account.balanceApiUrl.trim().ifBlank { com.example.ui.accounts.DEFAULT_AMARIP_PORTAL_URL }
             lastPortalSyncAtMs = System.currentTimeMillis()
             val fetched = AmarIpPortalBalanceSyncer.syncBalanceInBackground(
                 context = app,
@@ -1215,7 +1290,9 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
 
-        if (repository.secretStore.hasPortalCredentials(DEFAULT_AMARIP_PORTAL_URL)) {
+        if (DEFAULT_AMARIP_PORTAL_URL.isNotBlank() &&
+            repository.secretStore.hasPortalCredentials(DEFAULT_AMARIP_PORTAL_URL)
+        ) {
             lastPortalSyncAtMs = now
             viewModelScope.launch {
                 val fetched = AmarIpPortalBalanceSyncer.syncBalanceInBackground(
