@@ -127,7 +127,10 @@ class KotlinSipEngine(
         var triedUserAtRealmOrigDomain = false
         var triedUserAtRealmRealmDomain = false
         var bypassStun = false
+        var boundNetwork: Network? = null
+        var authRetryJob: Job? = null
         val receivedRegisterResponse = AtomicBoolean(false)
+        val receivedRegisterFinal = AtomicBoolean(false)
 
         var bypassedNatContact = false
         var contactSyncedForCurrentNat = false
@@ -170,6 +173,7 @@ class KotlinSipEngine(
             closed = true
             readerJob?.cancel()
             keepAliveJob?.cancel()
+            authRetryJob?.cancel()
             runCatching { udpSocket?.close() }
             runCatching { tcpSocket?.close() }
             udpSocket = null
@@ -188,13 +192,32 @@ class KotlinSipEngine(
         val fromTag: String,
         var toTag: String? = null,
         var inviteCseq: Int = 1,
+        var inviteBranch: String = "",
+        var inviteRetransmitJob: Job? = null,
+        var inviteTimeoutJob: Job? = null,
+        var answerOkRaw: String? = null,
+        var answerAckReceived: Boolean = false,
+        var answerRetransmitJob: Job? = null,
+        var pendingRemoteSourceAddr: InetAddress? = null,
+        var pendingRemoteSourcePort: Int? = null,
+        var lastIncomingInviteCseq: String? = null,
+        var lastIncomingRingResp: String? = null,
         var authRetried: Boolean = false,
         var rtpAdvertisedIp: String = "",
         var rtpAdvertisedPort: Int = 0,
         var pendingIncomingInvite: ParsedSipMessage.Request? = null,
         var rtpSession: RtpAudioSession? = null,
         var session: ActiveCallSession
-    )
+    ) {
+        fun cancelTimers() {
+            inviteRetransmitJob?.cancel()
+            inviteRetransmitJob = null
+            inviteTimeoutJob?.cancel()
+            inviteTimeoutJob = null
+            answerRetransmitJob?.cancel()
+            answerRetransmitJob = null
+        }
+    }
 
     private val accountContexts = ConcurrentHashMap<Long, AccountTransportContext>()
     private val registrationLocks = ConcurrentHashMap<Long, Mutex>()
@@ -247,24 +270,61 @@ class KotlinSipEngine(
                 return@withLock
             }
 
+            val existingCtx = accountContexts[account.id]
+            val existingStatus = _accountStates.value[account.id]?.status
+            val canRefreshInPlace = existingCtx != null &&
+                !existingCtx.closed &&
+                existingStatus == RegistrationStatus.REGISTERED &&
+                existingCtx.remoteHost == remoteHost &&
+                existingCtx.remotePort == remotePort &&
+                existingCtx.account.transport == account.transport &&
+                existingCtx.account.username == account.username &&
+                existingCtx.password == password &&
+                existingCtx.boundNetwork == activeNet
+            if (canRefreshInPlace) {
+                existingCtx.registerAuthAttempts = 0
+                existingCtx.receivedRegisterFinal.set(false)
+                val refreshMsg = SipMessageCodec.buildRegister(
+                    account = existingCtx.account,
+                    localIp = existingCtx.localIp,
+                    localPort = existingCtx.localPort,
+                    callId = existingCtx.regCallId,
+                    cseq = existingCtx.cseq.getAndIncrement(),
+                    fromTag = existingCtx.regFromTag,
+                    expiresSec = existingCtx.account.registrationExpirySec
+                )
+                runCatching {
+                    existingCtx.sendRaw(refreshMsg, "REGISTER refresh (${existingCtx.account.aorUri})")
+                }
+                return@withLock
+            }
+
+            // Preserve REGISTERED UI indicator silently during a background network-handoff reconnect
+            val preserveVisibleRegistered = existingStatus == RegistrationStatus.REGISTERED
             accountContexts.remove(account.id)?.close()
-            updateAccountState(account.id, RegistrationStatus.REGISTERING, "Resolving transport & NAT…")
+            if (!preserveVisibleRegistered) {
+                updateAccountState(account.id, RegistrationStatus.REGISTERING, "Connecting…")
+            }
 
             try {
+                // Skip blocking STUN on the initial UDP REGISTER packet — RFC 3581 ;rport returns
+                // the real public IP/port instantly from the SIP server with zero startup delay.
+                val useStunOnOpen = false
                 createdCtx = openAccountContextLocked(
                     account = account,
                     password = password,
                     remoteHost = remoteHost,
                     remotePort = remotePort,
                     stunHost = stunHost,
-                    useStun = stunHost.isNotBlank(),
-                    activeNet = activeNet
+                    useStun = useStunOnOpen,
+                    activeNet = activeNet,
+                    preserveVisibleRegistered = preserveVisibleRegistered
                 )
             } catch (ex: Exception) {
                 updateAccountState(
                     account.id,
                     RegistrationStatus.FAILED,
-                    "Transport error: ${ex.message ?: ex.javaClass.simpleName}"
+                    "Unable to connect"
                 )
                 logSip(
                     "ERR",
@@ -281,6 +341,7 @@ class KotlinSipEngine(
                 initialCtx = initialCtx,
                 remoteHost = remoteHost,
                 remotePort = remotePort,
+                stunHost = stunHost,
                 activeNet = activeNet
             )
         }
@@ -294,7 +355,8 @@ class KotlinSipEngine(
         remotePort: Int,
         stunHost: String,
         useStun: Boolean,
-        activeNet: Network?
+        activeNet: Network?,
+        preserveVisibleRegistered: Boolean = false
     ): AccountTransportContext {
         val outboundLocalIp = StunClient.resolveLocalIpv4ForTarget(remoteHost, remotePort, activeNet)
             ?: "127.0.0.1"
@@ -378,14 +440,16 @@ class KotlinSipEngine(
             }
         }
 
+        ctx.boundNetwork = activeNet
         accountContexts[account.id] = ctx
-        val modeSuffix = if (account.transport == SipTransport.UDP && ctx.bypassStun) " • LAN/rport" else ""
-        updateAccountState(
-            account.id,
-            RegistrationStatus.REGISTERING,
-            "Sending REGISTER to $remoteHost:$remotePort (${account.transport.label}$modeSuffix)",
-            publicEndpoint = "${ctx.localIp}:${ctx.localPort}"
-        )
+        if (!preserveVisibleRegistered) {
+            updateAccountState(
+                account.id,
+                RegistrationStatus.REGISTERING,
+                "Connecting…",
+                publicEndpoint = "${ctx.localIp}:${ctx.localPort}"
+            )
+        }
 
         startReaderLoop(ctx)
         startKeepAliveLoop(ctx)
@@ -420,6 +484,7 @@ class KotlinSipEngine(
         initialCtx: AccountTransportContext,
         remoteHost: String,
         remotePort: Int,
+        stunHost: String,
         activeNet: Network?
     ) {
         val accountId = initialCtx.account.id
@@ -431,106 +496,132 @@ class KotlinSipEngine(
                 updateAccountState(
                     accountId,
                     RegistrationStatus.FAILED,
-                    "No response from $remoteHost:$remotePort (${initialCtx.account.transport.label} timeout)"
+                    "Connection timed out"
                 )
             }
             return
         }
 
-        // Attempt 1 already sent -> wait briefly, then retransmit once on the initial socket
-        if (waitForRegisterReply(initialCtx, 900L)) return
-        if (initialCtx.closed || accountContexts[accountId] !== initialCtx) return
-
-        runCatching {
-            val retryMsg = SipMessageCodec.buildRegister(
-                account = initialCtx.account,
-                localIp = initialCtx.localIp,
-                localPort = initialCtx.localPort,
-                callId = initialCtx.regCallId,
-                cseq = initialCtx.cseq.getAndIncrement(),
-                fromTag = initialCtx.regFromTag,
-                expiresSec = initialCtx.account.registrationExpirySec
-            )
-            initialCtx.sendRaw(retryMsg, "REGISTER retry #1 (${initialCtx.account.aorUri})")
-        }
-        if (waitForRegisterReply(initialCtx, 1000L)) return
-        if (initialCtx.closed || accountContexts[accountId] !== initialCtx) return
-
-        // Phase 2: Open a fresh UDP socket WITHOUT STUN (local Wi-Fi/LAN IP + ;rport)
-        // Fixes Wi-Fi routers with Symmetric NAT or SIP ALG that break when Via advertises STUN WAN IP/port.
-        logSip(
-            "TX",
-            initialCtx.account.accountName,
-            "No UDP reply with STUN/first socket; switching to clean local IP + rport fallback",
-            "Target=$remoteHost:$remotePort"
-        )
-        var fallbackCtx: AccountTransportContext? = null
-        lockForAccount(accountId).withLock {
-            if (initialCtx.closed ||
-                initialCtx.receivedRegisterResponse.get() ||
-                accountContexts[accountId] !== initialCtx
-            ) {
-                return@withLock
-            }
-            val savedAccount = initialCtx.account.copy(domain = initialCtx.originalDomain)
-            val savedPassword = initialCtx.password
-            initialCtx.close()
-            accountContexts.remove(accountId)
-
-            runCatching {
-                fallbackCtx = openAccountContextLocked(
-                    account = savedAccount,
-                    password = savedPassword,
-                    remoteHost = remoteHost,
-                    remotePort = remotePort,
-                    stunHost = "",
-                    useStun = false,
-                    activeNet = activeNet
-                )
-            }.onFailure { err ->
-                updateAccountState(
-                    accountId,
-                    RegistrationStatus.FAILED,
-                    "UDP fallback error: ${err.message ?: err.javaClass.simpleName}"
-                )
-            }
-        }
-
-        val activeFallback = fallbackCtx ?: return
-        val retryDelays = longArrayOf(1500L, 2000L, 2500L)
-        for (idx in retryDelays.indices) {
-            if (waitForRegisterReply(activeFallback, retryDelays[idx])) return
-            if (activeFallback.closed || accountContexts[accountId] !== activeFallback) return
-            if (idx < retryDelays.lastIndex) {
+        // Fast RFC 3261-style UDP retransmits on the SAME socket so slow/weak networks recover
+        // without discarding a delayed reply or wasting 1.5s blocking on STUN upfront.
+        val fastDelays = longArrayOf(450L, 900L, 1500L, 2500L)
+        for (idx in fastDelays.indices) {
+            if (waitForRegisterReply(initialCtx, fastDelays[idx])) return
+            if (initialCtx.closed || accountContexts[accountId] !== initialCtx) return
+            if (idx < fastDelays.lastIndex) {
                 runCatching {
-                    val msg = SipMessageCodec.buildRegister(
-                        account = activeFallback.account,
-                        localIp = activeFallback.localIp,
-                        localPort = activeFallback.localPort,
-                        callId = activeFallback.regCallId,
-                        cseq = activeFallback.cseq.getAndIncrement(),
-                        fromTag = activeFallback.regFromTag,
-                        expiresSec = activeFallback.account.registrationExpirySec
+                    val retryMsg = SipMessageCodec.buildRegister(
+                        account = initialCtx.account,
+                        localIp = initialCtx.localIp,
+                        localPort = initialCtx.localPort,
+                        callId = initialCtx.regCallId,
+                        cseq = initialCtx.cseq.getAndIncrement(),
+                        fromTag = initialCtx.regFromTag,
+                        expiresSec = initialCtx.account.registrationExpirySec
                     )
-                    activeFallback.sendRaw(msg, "REGISTER LAN+rport retry #${idx + 1}")
+                    initialCtx.sendRaw(retryMsg, "REGISTER retry #${idx + 1} (${initialCtx.account.aorUri})")
                 }
             }
         }
 
-        if (!activeFallback.closed &&
-            !activeFallback.receivedRegisterResponse.get() &&
-            accountContexts[accountId] === activeFallback
+        // Fallback: if no UDP reply arrived on LAN+rport mode and a STUN server is configured,
+        // try one STUN-assisted socket before marking FAILED.
+        if (stunHost.isNotBlank() && !initialCtx.closed && accountContexts[accountId] === initialCtx) {
+            logSip(
+                "TX",
+                initialCtx.account.accountName,
+                "No UDP reply with LAN+rport; trying STUN fallback",
+                "Target=$remoteHost:$remotePort, STUN=$stunHost"
+            )
+            var fallbackCtx: AccountTransportContext? = null
+            val preserveVisible = _accountStates.value[accountId]?.status == RegistrationStatus.REGISTERED
+            lockForAccount(accountId).withLock {
+                if (initialCtx.closed ||
+                    initialCtx.receivedRegisterResponse.get() ||
+                    accountContexts[accountId] !== initialCtx
+                ) {
+                    return@withLock
+                }
+                val savedAccount = initialCtx.account.copy(domain = initialCtx.originalDomain)
+                val savedPassword = initialCtx.password
+                initialCtx.close()
+                accountContexts.remove(accountId)
+
+                runCatching {
+                    fallbackCtx = openAccountContextLocked(
+                        account = savedAccount,
+                        password = savedPassword,
+                        remoteHost = remoteHost,
+                        remotePort = remotePort,
+                        stunHost = stunHost,
+                        useStun = true,
+                        activeNet = activeNet,
+                        preserveVisibleRegistered = preserveVisible
+                    )
+                }.onFailure { err ->
+                    updateAccountState(
+                        accountId,
+                        RegistrationStatus.FAILED,
+                        "Unable to connect"
+                    )
+                    logSip("ERR", savedAccount.accountName, "STUN fallback error", err.message ?: err.javaClass.simpleName)
+                }
+            }
+
+            val activeFallback = fallbackCtx ?: return
+            val stunDelays = longArrayOf(1200L, 2000L)
+            for (idx in stunDelays.indices) {
+                if (waitForRegisterReply(activeFallback, stunDelays[idx])) return
+                if (activeFallback.closed || accountContexts[accountId] !== activeFallback) return
+                if (idx < stunDelays.lastIndex) {
+                    runCatching {
+                        val msg = SipMessageCodec.buildRegister(
+                            account = activeFallback.account,
+                            localIp = activeFallback.localIp,
+                            localPort = activeFallback.localPort,
+                            callId = activeFallback.regCallId,
+                            cseq = activeFallback.cseq.getAndIncrement(),
+                            fromTag = activeFallback.regFromTag,
+                            expiresSec = activeFallback.account.registrationExpirySec
+                        )
+                        activeFallback.sendRaw(msg, "REGISTER STUN retry #${idx + 1}")
+                    }
+                }
+            }
+
+            if (!activeFallback.closed &&
+                !activeFallback.receivedRegisterResponse.get() &&
+                accountContexts[accountId] === activeFallback
+            ) {
+                updateAccountState(
+                    accountId,
+                    RegistrationStatus.FAILED,
+                    "No response from server — check internet"
+                )
+                logSip(
+                    "ERR",
+                    activeFallback.account.accountName,
+                    "REGISTER timed out (UDP)",
+                    "No reply received from $remoteHost:$remotePort across LAN+rport and STUN modes."
+                )
+            }
+            return
+        }
+
+        if (!initialCtx.closed &&
+            !initialCtx.receivedRegisterResponse.get() &&
+            accountContexts[accountId] === initialCtx
         ) {
             updateAccountState(
                 accountId,
                 RegistrationStatus.FAILED,
-                "No reply from $remoteHost:$remotePort (UDP). Wi-Fi router SIP ALG or ISP may block UDP — try clearing STUN or switching to TCP."
+                "No response from server — check internet"
             )
             logSip(
                 "ERR",
-                activeFallback.account.accountName,
+                initialCtx.account.accountName,
                 "REGISTER timed out (UDP)",
-                "No reply received from $remoteHost:$remotePort across STUN and LAN+rport modes."
+                "No reply received from $remoteHost:$remotePort."
             )
         }
     }
@@ -626,16 +717,26 @@ class KotlinSipEngine(
         target: String,
         isVideo: Boolean
     ): Result<String> = withContext(Dispatchers.IO) {
-        val ctx = accountContexts[account.id]
+        // If initial REGISTER is still finishing (e.g. user tapped Call right after opening the app),
+        // wait briefly for the real server 200 OK instead of failing immediately.
+        var regState = _accountStates.value[account.id]?.status
+        if (regState == RegistrationStatus.REGISTERING) {
+            val startWait = System.currentTimeMillis()
+            while (regState == RegistrationStatus.REGISTERING && System.currentTimeMillis() - startWait < 4000L) {
+                delay(100L)
+                regState = _accountStates.value[account.id]?.status
+            }
+        }
+        val activeCtx = accountContexts[account.id]
             ?: return@withContext Result.failure(
                 IllegalStateException("Account '${account.accountName}' is not connected. Enable & register the SIP account first.")
             )
-        val regState = _accountStates.value[account.id]?.status
         if (regState != RegistrationStatus.REGISTERED) {
             return@withContext Result.failure(
-                IllegalStateException("Account '${account.accountName}' is ${regState?.label ?: "Offline"}. Registration must succeed before calling.")
+                IllegalStateException("Account '${account.accountName}' is not ready yet. Check your internet and try again.")
             )
         }
+        val ctx = activeCtx
         if (target.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("Enter a phone number or SIP URI."))
         }
@@ -690,6 +791,7 @@ class KotlinSipEngine(
             videoCodecs = effectiveAccount.videoCodecs
         )
         val inviteCseq = ctx.cseq.getAndIncrement()
+        val inviteBranch = SipMessageCodec.newBranch()
         val inviteMsg = SipMessageCodec.buildInvite(
             account = effectiveAccount,
             targetUri = targetUri,
@@ -698,7 +800,8 @@ class KotlinSipEngine(
             callId = sipCallId,
             cseq = inviteCseq,
             fromTag = fromTag,
-            sdpBody = sdp
+            sdpBody = sdp,
+            branchOverride = inviteBranch
         )
 
         val session = ActiveCallSession(
@@ -712,7 +815,7 @@ class KotlinSipEngine(
             direction = CallDirection.OUTGOING,
             state = CallState.DIALING,
             isSpeakerOn = isVideo && settings.defaultSpeakerForVideo,
-            statusMessage = "Sending INVITE to ${effectiveAccount.domain}…"
+            statusMessage = "Calling…"
         )
         val callCtx = CallContext(
             callId = callId,
@@ -721,6 +824,7 @@ class KotlinSipEngine(
             remoteUri = targetUri,
             fromTag = fromTag,
             inviteCseq = inviteCseq,
+            inviteBranch = inviteBranch,
             rtpAdvertisedIp = rtpPublicIp,
             rtpAdvertisedPort = rtpPublicPort,
             rtpSession = rtp,
@@ -731,12 +835,14 @@ class KotlinSipEngine(
 
         return@withContext runCatching {
             ctx.sendRaw(inviteMsg, "INVITE $targetUri")
+            startInviteRetransmitAndTimeout(ctx, callCtx, inviteMsg, inviteCseq)
             callId
         }.onFailure { err ->
+            callCtx.cancelTimers()
             rtp.stop()
             activeCallContexts.remove(callId)
             _activeCall.value = null
-            emitCompletedCall(session, CallOutcome.FAILED)
+            emitCompletedCall(session.copy(statusMessage = "Unable to connect"), CallOutcome.FAILED)
         }
     }
 
@@ -797,7 +903,23 @@ class KotlinSipEngine(
             contactUser = accountCtx.account.username,
             sdpBody = sdp
         )
-        accountCtx.sendRaw(okResp, "200 OK (Answer ${callCtx.remoteUri})")
+        callCtx.answerOkRaw = okResp
+        callCtx.answerAckReceived = false
+        runCatching {
+            accountCtx.sendRaw(
+                okResp,
+                "200 OK (Answer ${callCtx.remoteUri})",
+                callCtx.pendingRemoteSourceAddr,
+                callCtx.pendingRemoteSourcePort
+            )
+        }
+        startAnswerOkRetransmit(
+            accountCtx,
+            callCtx,
+            okResp,
+            callCtx.pendingRemoteSourceAddr,
+            callCtx.pendingRemoteSourcePort
+        )
 
         if (remoteSdp != null && remoteSdp.remoteIp != "0.0.0.0" && remoteSdp.audioPort > 0) {
             rtp.start(remoteSdp.remoteIp, remoteSdp.audioPort, remoteSdp.codecPayloadType)
@@ -822,6 +944,7 @@ class KotlinSipEngine(
 
     override suspend fun rejectCall(callId: String) = withContext(Dispatchers.IO) {
         val callCtx = activeCallContexts.remove(callId) ?: return@withContext
+        callCtx.cancelTimers()
         val accountCtx = accountContexts[callCtx.accountId]
         val inviteReq = callCtx.pendingIncomingInvite
         if (accountCtx != null && inviteReq != null) {
@@ -834,7 +957,14 @@ class KotlinSipEngine(
                 transport = accountCtx.account.transport,
                 toTag = callCtx.toTag ?: SipMessageCodec.newTag()
             )
-            accountCtx.sendRaw(decline, "603 Decline ${callCtx.remoteUri}")
+            runCatching {
+                accountCtx.sendRaw(
+                    decline,
+                    "603 Decline ${callCtx.remoteUri}",
+                    callCtx.pendingRemoteSourceAddr,
+                    callCtx.pendingRemoteSourcePort
+                )
+            }
         }
         callCtx.rtpSession?.stop()
         if (_activeCall.value?.callId == callId) _activeCall.value = null
@@ -843,6 +973,7 @@ class KotlinSipEngine(
 
     override suspend fun endCall(callId: String) = withContext(Dispatchers.IO) {
         val callCtx = activeCallContexts.remove(callId) ?: return@withContext
+        callCtx.cancelTimers()
         val accountCtx = accountContexts[callCtx.accountId]
         if (accountCtx != null) {
             when (callCtx.session.state) {
@@ -856,9 +987,10 @@ class KotlinSipEngine(
                         callId = callCtx.sipCallId,
                         cseq = callCtx.inviteCseq,
                         fromTag = callCtx.fromTag,
-                        toTag = null
+                        toTag = null,
+                        branchOverride = callCtx.inviteBranch.ifBlank { null }
                     )
-                    accountCtx.sendRaw(cancel, "CANCEL ${callCtx.remoteUri}")
+                    runCatching { accountCtx.sendRaw(cancel, "CANCEL ${callCtx.remoteUri}") }
                 }
                 CallState.CONNECTED, CallState.ON_HOLD, CallState.TRANSFERRING -> {
                     val bye = SipMessageCodec.buildInDialogRequest(
@@ -1096,7 +1228,10 @@ class KotlinSipEngine(
     override fun shutdown() {
         registerSupervisorJobs.values.forEach { it.cancel() }
         registerSupervisorJobs.clear()
-        activeCallContexts.values.forEach { it.rtpSession?.stop() }
+        activeCallContexts.values.forEach {
+            it.cancelTimers()
+            it.rtpSession?.stop()
+        }
         activeCallContexts.clear()
         accountContexts.values.forEach { it.close() }
         accountContexts.clear()
@@ -1110,11 +1245,27 @@ class KotlinSipEngine(
                 val packet = DatagramPacket(buf, buf.size)
                 while (isActive && !ctx.closed) {
                     try {
+                        // CRITICAL: Reset length before every receive() so small packets (e.g. 100 Trying / OPTIONS)
+                        // never truncate subsequent large INVITE / 183 / 200 OK SDP payloads!
+                        packet.length = buf.size
                         ctx.udpSocket?.receive(packet) ?: break
-                        val raw = String(packet.data, 0, packet.length, Charsets.UTF_8)
+                        val len = packet.length
+                        if (len <= 0) continue
+                        val raw = String(packet.data, 0, len, Charsets.UTF_8)
                         val srcAddr = packet.address
                         val srcPort = packet.port
-                        if (raw.isNotBlank()) handleIncomingSip(ctx, raw, srcAddr, srcPort)
+                        if (raw.isNotBlank()) {
+                            runCatching {
+                                handleIncomingSip(ctx, raw, srcAddr, srcPort)
+                            }.onFailure { parseErr ->
+                                logSip(
+                                    "ERR",
+                                    ctx.account.accountName,
+                                    "Packet handling error: ${parseErr.message}",
+                                    raw
+                                )
+                            }
+                        }
                     } catch (ex: Exception) {
                         if (!ctx.closed) {
                             updateAccountState(
@@ -1166,7 +1317,11 @@ class KotlinSipEngine(
                     val fullMsg = text.substring(0, totalBytesNeeded)
                     acc.clear()
                     acc.append(text.substring(totalBytesNeeded))
-                    handleIncomingSip(ctx, fullMsg)
+                    runCatching {
+                        handleIncomingSip(ctx, fullMsg)
+                    }.onFailure { parseErr ->
+                        logSip("ERR", ctx.account.accountName, "TCP packet error: ${parseErr.message}", fullMsg)
+                    }
                 }
             } catch (ex: Exception) {
                 if (!ctx.closed) {
@@ -1256,6 +1411,9 @@ class KotlinSipEngine(
             }
             when (resp.statusCode) {
                 200 -> {
+                    ctx.receivedRegisterFinal.set(true)
+                    ctx.authRetryJob?.cancel()
+                    ctx.authRetryJob = null
                     ctx.registerAuthAttempts = 0
                     val contactEndpointChanged = ctx.account.transport == SipTransport.UDP &&
                         (ctx.localIp != ctx.lastSentContactIp || ctx.localPort != ctx.lastSentContactPort)
@@ -1279,12 +1437,11 @@ class KotlinSipEngine(
                     updateAccountState(
                         ctx.account.id,
                         RegistrationStatus.REGISTERED,
-                        "200 OK (${ctx.account.transport.label})",
+                        "Ready for calls",
                         publicEndpoint = "${ctx.localIp}:${ctx.localPort}"
                     )
                 }
                 401, 407 -> {
-
                     val challenge = SipMessageCodec.parseChallenge(resp)
                     if (challenge != null && challenge.stale) {
                         ctx.registerAuthAttempts = 0
@@ -1311,15 +1468,33 @@ class KotlinSipEngine(
                             expiresSec = ctx.account.registrationExpirySec,
                             authHeader = authHeader
                         )
-                        ctx.sendRaw(
-                            retry,
-                            "REGISTER (Auth #${ctx.registerAuthAttempts}, u=${ctx.account.effectiveAuthUsername}, uri=$digestUri, pwdLen=${ctx.password.length})"
-                        )
+                        runCatching {
+                            ctx.sendRaw(
+                                retry,
+                                "REGISTER (Auth #${ctx.registerAuthAttempts}, u=${ctx.account.effectiveAuthUsername}, uri=$digestUri, pwdLen=${ctx.password.length})"
+                            )
+                        }
+                        if (ctx.account.transport == SipTransport.UDP && !ctx.receivedRegisterFinal.get()) {
+                            ctx.authRetryJob?.cancel()
+                            ctx.authRetryJob = scope.launch {
+                                val delays = longArrayOf(600L, 1200L, 2000L)
+                                for (waitMs in delays) {
+                                    delay(waitMs)
+                                    if (!isActive || ctx.closed || ctx.receivedRegisterFinal.get()) break
+                                    if (accountContexts[ctx.account.id] !== ctx) break
+                                    runCatching {
+                                        ctx.sendRaw(retry, "REGISTER (Auth retry)")
+                                    }
+                                }
+                            }
+                        }
                     } else {
+                        ctx.receivedRegisterFinal.set(true)
+                        ctx.authRetryJob?.cancel()
                         updateAccountState(
                             ctx.account.id,
                             RegistrationStatus.FAILED,
-                            "${resp.statusCode} Auth rejected (${resp.reasonPhrase})"
+                            "Login failed — check SIP password"
                         )
                     }
                 }
@@ -1341,7 +1516,7 @@ class KotlinSipEngine(
                         updateAccountState(
                             ctx.account.id,
                             RegistrationStatus.REGISTERING,
-                            "Retrying with realm $realm via ${ctx.remoteHost}…"
+                            "Connecting…"
                         )
                         val realmReg = SipMessageCodec.buildRegister(
                             account = ctx.account,
@@ -1375,7 +1550,7 @@ class KotlinSipEngine(
                         updateAccountState(
                             ctx.account.id,
                             RegistrationStatus.REGISTERING,
-                            "Retrying auth as ${ctx.account.authUsername}…"
+                            "Connecting…"
                         )
                         val authUserReg = SipMessageCodec.buildRegister(
                             account = ctx.account,
@@ -1410,7 +1585,7 @@ class KotlinSipEngine(
                         updateAccountState(
                             ctx.account.id,
                             RegistrationStatus.REGISTERING,
-                            "Retrying realm $realm as ${ctx.account.authUsername}…"
+                            "Connecting…"
                         )
                         val realmAuthUserReg = SipMessageCodec.buildRegister(
                             account = ctx.account,
@@ -1437,6 +1612,8 @@ class KotlinSipEngine(
                             "SIP 403 ${resp.reasonPhrase}$realmNote — verify SIP Password, Username, or Auth Username"
                         }
                     }
+                    ctx.receivedRegisterFinal.set(true)
+                    ctx.authRetryJob?.cancel()
                     updateAccountState(
                         ctx.account.id,
                         RegistrationStatus.FAILED,
@@ -1444,6 +1621,8 @@ class KotlinSipEngine(
                     )
                 }
                 in 300..699 -> {
+                    ctx.receivedRegisterFinal.set(true)
+                    ctx.authRetryJob?.cancel()
                     updateAccountState(
                         ctx.account.id,
                         RegistrationStatus.FAILED,
@@ -1501,16 +1680,30 @@ class KotlinSipEngine(
 
         if (method == "INVITE") {
             val callCtx = activeCallContexts.values.firstOrNull { it.sipCallId == sipCallId } ?: return
+            val cseqNum = cseqHeader.substringBefore(" ").toIntOrNull() ?: callCtx.inviteCseq
+            // Ignore stale provisional/error responses from an earlier INVITE transaction (e.g. before auth retry)
+            if (cseqNum != callCtx.inviteCseq && resp.statusCode != 200) {
+                return
+            }
+
+            syncViaNat(ctx, resp)
+
             val remoteTag = SipMessageCodec.extractTag(resp.header("To"))
             if (!remoteTag.isNullOrBlank()) callCtx.toTag = remoteTag
 
             when (resp.statusCode) {
                 100 -> {
-                    callCtx.session = callCtx.session.copy(statusMessage = "100 Trying")
-                    if (_activeCall.value?.callId == callCtx.callId) _activeCall.value = callCtx.session
+                    callCtx.inviteRetransmitJob?.cancel()
+                    callCtx.inviteRetransmitJob = null
+                    if (callCtx.session.state == CallState.DIALING) {
+                        callCtx.session = callCtx.session.copy(statusMessage = "Calling…")
+                        if (_activeCall.value?.callId == callCtx.callId) _activeCall.value = callCtx.session
+                    }
                 }
                 180, 183 -> {
-                    if (resp.statusCode == 183 && resp.body.isNotBlank()) {
+                    callCtx.inviteRetransmitJob?.cancel()
+                    callCtx.inviteRetransmitJob = null
+                    if (resp.body.isNotBlank()) {
                         val earlySdp = SipMessageCodec.parseSdp(resp.body)
                         if (earlySdp != null && earlySdp.remoteIp != "0.0.0.0" && earlySdp.audioPort > 0) {
                             callCtx.rtpSession?.start(
@@ -1521,18 +1714,26 @@ class KotlinSipEngine(
                             logSip(
                                 "RTP",
                                 ctx.account.accountName,
-                                "Early media (183) -> ${earlySdp.remoteIp}:${earlySdp.audioPort} (PT=${earlySdp.codecPayloadType})",
+                                "Early media (${resp.statusCode}) -> ${earlySdp.remoteIp}:${earlySdp.audioPort} (PT=${earlySdp.codecPayloadType})",
                                 "Local RTP port=${callCtx.rtpSession?.localPort}, Advertised=${callCtx.rtpAdvertisedIp}:${callCtx.rtpAdvertisedPort}"
                             )
                         }
                     }
-                    callCtx.session = callCtx.session.copy(
-                        state = CallState.RINGING_OUTGOING,
-                        statusMessage = "${resp.statusCode} ${resp.reasonPhrase}"
-                    )
-                    if (_activeCall.value?.callId == callCtx.callId) _activeCall.value = callCtx.session
+                    val friendlyStatus = when {
+                        resp.statusCode == 180 -> "Ringing…"
+                        callCtx.session.statusMessage == "Ringing…" -> "Ringing…"
+                        else -> "Connecting…"
+                    }
+                    if (callCtx.session.state != CallState.CONNECTED) {
+                        callCtx.session = callCtx.session.copy(
+                            state = CallState.RINGING_OUTGOING,
+                            statusMessage = friendlyStatus
+                        )
+                        if (_activeCall.value?.callId == callCtx.callId) _activeCall.value = callCtx.session
+                    }
                 }
                 200 -> {
+                    callCtx.cancelTimers()
                     SipMessageCodec.extractUri(resp.header("Contact"))?.let { contactUri ->
                         callCtx.remoteTargetUri = contactUri
                     }
@@ -1544,7 +1745,6 @@ class KotlinSipEngine(
                     if (recordRoutes.isNotEmpty()) {
                         callCtx.routeSet = recordRoutes
                     }
-                    val cseqNum = cseqHeader.substringBefore(" ").toIntOrNull() ?: callCtx.inviteCseq
                     val ack = SipMessageCodec.buildAck(
                         account = ctx.account,
                         targetUri = callCtx.remoteTargetUri,
@@ -1557,7 +1757,7 @@ class KotlinSipEngine(
                         routeHeaders = callCtx.routeSet,
                         toUri = callCtx.remoteUri
                     )
-                    ctx.sendRaw(ack, "ACK ${callCtx.remoteTargetUri}")
+                    runCatching { ctx.sendRaw(ack, "ACK ${callCtx.remoteTargetUri}") }
 
                     val remoteSdp = SipMessageCodec.parseSdp(resp.body)
                     if (remoteSdp != null && remoteSdp.remoteIp != "0.0.0.0" && remoteSdp.audioPort > 0) {
@@ -1572,27 +1772,27 @@ class KotlinSipEngine(
                             "Media connected -> ${remoteSdp.remoteIp}:${remoteSdp.audioPort} (PT=${remoteSdp.codecPayloadType} ${remoteSdp.codecName})",
                             "Local RTP port=${callCtx.rtpSession?.localPort}, Advertised=${callCtx.rtpAdvertisedIp}:${callCtx.rtpAdvertisedPort}"
                         )
+                    } else if (callCtx.session.connectedTimeMs == null) {
+                        logSip(
+                            "RTP",
+                            ctx.account.accountName,
+                            "200 OK received without valid SDP media info",
+                            resp.body
+                        )
                     }
                     callCtx.session = callCtx.session.copy(
                         state = CallState.CONNECTED,
                         connectedTimeMs = callCtx.session.connectedTimeMs ?: System.currentTimeMillis(),
-                        negotiatedCodec = remoteSdp?.codecName ?: "PCMU/8000",
+                        negotiatedCodec = remoteSdp?.codecName ?: callCtx.session.negotiatedCodec,
                         statusMessage = "Connected"
                     )
                     if (_activeCall.value?.callId == callCtx.callId) _activeCall.value = callCtx.session
                 }
                 401, 407 -> {
-                    if (ctx.account.transport == SipTransport.UDP) {
-                        val via = resp.header("Via").orEmpty()
-                        val receivedIp = Regex("""received=([0-9a-fA-F.:]+)""").find(via)?.groupValues?.getOrNull(1)
-                        val rportVal = Regex("""rport=(\d+)""").find(via)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                        if (!receivedIp.isNullOrBlank()) ctx.localIp = receivedIp
-                        if (rportVal != null && rportVal > 0) ctx.localPort = rportVal
-                    }
+                    callCtx.cancelTimers()
                     val challenge = SipMessageCodec.parseChallenge(resp)
                     if (challenge != null && !callCtx.authRetried) {
                         callCtx.authRetried = true
-                        val cseqNum = cseqHeader.substringBefore(" ").toIntOrNull() ?: callCtx.inviteCseq
                         val ack = SipMessageCodec.buildAck(
                             account = ctx.account,
                             targetUri = callCtx.remoteUri,
@@ -1601,9 +1801,10 @@ class KotlinSipEngine(
                             callId = callCtx.sipCallId,
                             cseq = cseqNum,
                             fromTag = callCtx.fromTag,
-                            toTag = callCtx.toTag
+                            toTag = callCtx.toTag,
+                            branchOverride = callCtx.inviteBranch.ifBlank { null }
                         )
-                        ctx.sendRaw(ack, "ACK (Auth challenge)")
+                        runCatching { ctx.sendRaw(ack, "ACK (Auth challenge)") }
 
                         val authHeader = SipMessageCodec.buildAuthorizationHeader(
                             challenge = challenge,
@@ -1624,7 +1825,9 @@ class KotlinSipEngine(
                             videoCodecs = ctx.account.videoCodecs
                         )
                         val newCseq = ctx.cseq.getAndIncrement()
+                        val newBranch = SipMessageCodec.newBranch()
                         callCtx.inviteCseq = newCseq
+                        callCtx.inviteBranch = newBranch
                         val retryInvite = SipMessageCodec.buildInvite(
                             account = ctx.account,
                             targetUri = callCtx.remoteUri,
@@ -1634,14 +1837,46 @@ class KotlinSipEngine(
                             cseq = newCseq,
                             fromTag = callCtx.fromTag,
                             sdpBody = sdp,
-                            authHeader = authHeader
+                            authHeader = authHeader,
+                            branchOverride = newBranch
                         )
-                        ctx.sendRaw(retryInvite, "INVITE (Auth Retry)")
+                        runCatching {
+                            ctx.sendRaw(retryInvite, "INVITE (Auth Retry)")
+                            startInviteRetransmitAndTimeout(ctx, callCtx, retryInvite, newCseq)
+                        }.onFailure {
+                            terminateCallFromRemote(callCtx, "Unable to connect", CallOutcome.FAILED)
+                        }
                     } else {
-                        terminateCallFromRemote(callCtx, "Auth failed (${resp.statusCode})", CallOutcome.FAILED)
+                        val ack = SipMessageCodec.buildAck(
+                            account = ctx.account,
+                            targetUri = callCtx.remoteUri,
+                            localIp = ctx.localIp,
+                            localPort = ctx.localPort,
+                            callId = callCtx.sipCallId,
+                            cseq = cseqNum,
+                            fromTag = callCtx.fromTag,
+                            toTag = callCtx.toTag,
+                            branchOverride = callCtx.inviteBranch.ifBlank { null }
+                        )
+                        runCatching { ctx.sendRaw(ack, "ACK (Auth failed ${resp.statusCode})") }
+                        terminateCallFromRemote(callCtx, "Account authentication failed", CallOutcome.FAILED)
                     }
                 }
                 in 300..699 -> {
+                    callCtx.cancelTimers()
+                    // RFC 3261 §17.1.1.3: Always send ACK matching INVITE branch for non-2xx final responses
+                    val ack = SipMessageCodec.buildAck(
+                        account = ctx.account,
+                        targetUri = callCtx.remoteUri,
+                        localIp = ctx.localIp,
+                        localPort = ctx.localPort,
+                        callId = callCtx.sipCallId,
+                        cseq = cseqNum,
+                        fromTag = callCtx.fromTag,
+                        toTag = callCtx.toTag,
+                        branchOverride = callCtx.inviteBranch.ifBlank { null }
+                    )
+                    runCatching { ctx.sendRaw(ack, "ACK (${resp.statusCode} ${resp.reasonPhrase})") }
                     val outcome = if (resp.statusCode == 486 || resp.statusCode == 603) {
                         CallOutcome.DECLINED
                     } else {
@@ -1649,7 +1884,7 @@ class KotlinSipEngine(
                     }
                     terminateCallFromRemote(
                         callCtx,
-                        "SIP ${resp.statusCode} ${resp.reasonPhrase}",
+                        friendlySipFailureMessage(resp.statusCode),
                         outcome
                     )
                 }
@@ -1668,9 +1903,28 @@ class KotlinSipEngine(
 
         when (req.method) {
             "INVITE" -> {
+                val reqCseq = req.header("CSeq").orEmpty().trim()
                 val existing = activeCallContexts.values.firstOrNull { it.sipCallId == sipCallId }
                 if (existing != null) {
-                    // Re-INVITE (hold/resume or media update)
+                    // Retransmission of initial incoming INVITE while still ringing: re-send 180 Ringing (never auto-answer!)
+                    if (existing.session.state == CallState.RINGING_INCOMING) {
+                        existing.lastIncomingRingResp?.let { ringResp ->
+                            runCatching {
+                                ctx.sendRaw(ringResp, "180 Ringing (retransmit)", sourceAddress, sourcePort)
+                            }
+                        }
+                        return
+                    }
+                    // Retransmission of initial INVITE right after user tapped Answer: re-send cached 200 OK
+                    if (reqCseq.isNotBlank() && reqCseq == existing.lastIncomingInviteCseq && existing.answerOkRaw != null) {
+                        existing.answerOkRaw?.let { cachedOk ->
+                            runCatching {
+                                ctx.sendRaw(cachedOk, "200 OK (retransmit)", sourceAddress, sourcePort)
+                            }
+                        }
+                        return
+                    }
+                    // Genuine Re-INVITE (hold/resume or media update)
                     val sdp = SipMessageCodec.parseSdp(req.body)
                     if (sdp != null && sdp.remoteIp != "0.0.0.0" && sdp.audioPort > 0) {
                         existing.rtpSession?.updateRemote(sdp.remoteIp, sdp.audioPort, sdp.codecPayloadType)
@@ -1707,7 +1961,7 @@ class KotlinSipEngine(
                         contactUser = ctx.account.username,
                         sdpBody = answerSdp
                     )
-                    ctx.sendRaw(ok, "200 OK (re-INVITE)", sourceAddress, sourcePort)
+                    runCatching { ctx.sendRaw(ok, "200 OK (re-INVITE)", sourceAddress, sourcePort) }
                     return
                 }
 
@@ -1721,7 +1975,7 @@ class KotlinSipEngine(
                     transport = ctx.account.transport,
                     toTag = null
                 )
-                ctx.sendRaw(trying, "100 Trying", sourceAddress, sourcePort)
+                runCatching { ctx.sendRaw(trying, "100 Trying", sourceAddress, sourcePort) }
 
                 // If another call is already active, reply 486 Busy Here cleanly
                 val hasAnotherActiveCall = activeCallContexts.values.any {
@@ -1737,7 +1991,7 @@ class KotlinSipEngine(
                         transport = ctx.account.transport,
                         toTag = SipMessageCodec.newTag()
                     )
-                    ctx.sendRaw(busy, "486 Busy Here", sourceAddress, sourcePort)
+                    runCatching { ctx.sendRaw(busy, "486 Busy Here", sourceAddress, sourcePort) }
                     return
                 }
 
@@ -1764,7 +2018,7 @@ class KotlinSipEngine(
                     toTag = toTag,
                     contactUser = ctx.account.username
                 )
-                ctx.sendRaw(ringing, "180 Ringing", sourceAddress, sourcePort)
+                runCatching { ctx.sendRaw(ringing, "180 Ringing", sourceAddress, sourcePort) }
 
                 val callId = UUID.randomUUID().toString()
                 val session = ActiveCallSession(
@@ -1788,11 +2042,35 @@ class KotlinSipEngine(
                     routeSet = routeHeaders,
                     fromTag = SipMessageCodec.extractTag(fromHeader).orEmpty(),
                     toTag = toTag,
+                    pendingRemoteSourceAddr = sourceAddress,
+                    pendingRemoteSourcePort = sourcePort,
+                    lastIncomingInviteCseq = reqCseq,
+                    lastIncomingRingResp = ringing,
                     pendingIncomingInvite = req,
                     session = session
                 )
                 activeCallContexts[callId] = callCtx
                 _activeCall.value = session
+            }
+
+            "ACK" -> {
+                val existing = activeCallContexts.values.firstOrNull { it.sipCallId == sipCallId } ?: return
+                existing.answerAckReceived = true
+                existing.answerRetransmitJob?.cancel()
+                existing.answerRetransmitJob = null
+                // Handle late-offer SDP carried in ACK (when initial incoming INVITE had no SDP)
+                if (req.body.isNotBlank()) {
+                    val sdp = SipMessageCodec.parseSdp(req.body)
+                    if (sdp != null && sdp.remoteIp != "0.0.0.0" && sdp.audioPort > 0) {
+                        existing.rtpSession?.start(sdp.remoteIp, sdp.audioPort, sdp.codecPayloadType)
+                        logSip(
+                            "RTP",
+                            ctx.account.accountName,
+                            "Late-offer SDP (ACK) -> ${sdp.remoteIp}:${sdp.audioPort} (PT=${sdp.codecPayloadType})",
+                            "Local RTP port=${existing.rtpSession?.localPort}"
+                        )
+                    }
+                }
             }
 
             "UPDATE" -> {
@@ -1932,11 +2210,90 @@ class KotlinSipEngine(
         return null
     }
 
+    private fun syncViaNat(ctx: AccountTransportContext, resp: ParsedSipMessage.Response) {
+        if (ctx.account.transport != SipTransport.UDP) return
+        val via = resp.header("Via").orEmpty()
+        val receivedIp = Regex("""received=([0-9a-fA-F.:]+)""").find(via)?.groupValues?.getOrNull(1)
+        val rportVal = Regex("""rport=(\d+)""").find(via)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        if (!receivedIp.isNullOrBlank()) ctx.localIp = receivedIp
+        if (rportVal != null && rportVal > 0) ctx.localPort = rportVal
+    }
+
+    private fun startInviteRetransmitAndTimeout(
+        ctx: AccountTransportContext,
+        callCtx: CallContext,
+        inviteRaw: String,
+        expectedCseq: Int
+    ) {
+        callCtx.inviteRetransmitJob?.cancel()
+        callCtx.inviteTimeoutJob?.cancel()
+
+        if (ctx.account.transport == SipTransport.UDP) {
+            callCtx.inviteRetransmitJob = scope.launch {
+                val delays = listOf(750L, 1500L, 3000L, 4000L, 4000L)
+                for (waitMs in delays) {
+                    delay(waitMs)
+                    if (!isActive || ctx.closed) break
+                    if (activeCallContexts[callCtx.callId] == null) break
+                    if (callCtx.inviteCseq != expectedCseq) break
+                    if (callCtx.session.state != CallState.DIALING) break
+                    runCatching {
+                        ctx.sendRaw(inviteRaw, "INVITE (retransmit)")
+                    }
+                }
+            }
+        }
+
+        callCtx.inviteTimeoutJob = scope.launch {
+            delay(32_000L)
+            if (!isActive || ctx.closed) return@launch
+            val current = activeCallContexts[callCtx.callId] ?: return@launch
+            if (current.inviteCseq == expectedCseq && current.session.state == CallState.DIALING) {
+                terminateCallFromRemote(current, "No response from network", CallOutcome.FAILED)
+            }
+        }
+    }
+
+    private fun startAnswerOkRetransmit(
+        ctx: AccountTransportContext,
+        callCtx: CallContext,
+        okRaw: String,
+        destAddr: InetAddress?,
+        destPort: Int?
+    ) {
+        callCtx.answerRetransmitJob?.cancel()
+        if (ctx.account.transport != SipTransport.UDP) return
+        callCtx.answerRetransmitJob = scope.launch {
+            val delays = listOf(500L, 1000L, 2000L, 4000L, 4000L)
+            for (waitMs in delays) {
+                delay(waitMs)
+                if (!isActive || ctx.closed) break
+                if (callCtx.answerAckReceived) break
+                if (activeCallContexts[callCtx.callId] == null) break
+                runCatching {
+                    ctx.sendRaw(okRaw, "200 OK (Answer retransmit)", destAddr, destPort)
+                }
+            }
+        }
+    }
+
+    private fun friendlySipFailureMessage(statusCode: Int): String = when (statusCode) {
+        404, 410 -> "Number not found"
+        408, 504 -> "Call timed out"
+        480, 503 -> "Number unavailable"
+        486, 600 -> "Line busy"
+        487 -> "Call cancelled"
+        603 -> "Call declined"
+        401, 403, 407 -> "Account authentication failed"
+        else -> "Unable to connect"
+    }
+
     private fun terminateCallFromRemote(
         callCtx: CallContext,
         reason: String,
         outcome: CallOutcome
     ) {
+        callCtx.cancelTimers()
         activeCallContexts.remove(callCtx.callId)
         callCtx.rtpSession?.stop()
         val endedSession = callCtx.session.copy(state = CallState.ENDED, statusMessage = reason)

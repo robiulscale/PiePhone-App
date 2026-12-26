@@ -60,6 +60,8 @@ class RtpAudioSession(
     private val sentFirstAudioPacket = AtomicBoolean(false)
     private val loggedFirstTx = AtomicBoolean(false)
     private val loggedFirstRx = AtomicBoolean(false)
+    private val loggedUnsupportedPt = AtomicBoolean(false)
+    private val symmetricRtpLatched = AtomicBoolean(false)
 
     @Volatile
     private var audioRecord: AudioRecord? = null
@@ -110,29 +112,38 @@ class RtpAudioSession(
         } else {
             null
         }
-        if (resolvedAddr != null && remotePort > 0) {
+        val endpointChanged = if (resolvedAddr != null && remotePort > 0) {
+            val changed = (this.remoteAddress != resolvedAddr || this.remotePort != remotePort)
             this.remoteAddress = resolvedAddr
             this.remotePort = remotePort
+            if (changed) {
+                // Allow symmetric RTP to re-latch after SDP handoff (e.g. 183 ringback -> 200 OK media gateway)
+                symmetricRtpLatched.set(false)
+                loggedFirstRx.set(false)
+            }
+            changed
+        } else {
+            false
         }
 
         if (running.getAndSet(true)) {
             val addr = this.remoteAddress
             val port = this.remotePort
-            if (addr != null && port > 0) {
+            if (addr != null && port > 0 && endpointChanged) {
                 sendNatHolePunchPackets(addr, port)
             }
             return
         }
 
-        socket.soTimeout = 300
-        startAudioTrack()
-        startAudioRecord(stage = 0)
-
+        runCatching { socket.soTimeout = 300 }
         val addr = this.remoteAddress
         val port = this.remotePort
         if (addr != null && port > 0) {
+            // Open NAT pinhole immediately before hardware audio init finishes
             sendNatHolePunchPackets(addr, port)
         }
+        startAudioTrack()
+        startAudioRecord(stage = 0)
 
         thread(name = "PIPhone-RtpTx", isDaemon = true) { runTxLoop() }
         thread(name = "PIPhone-RtpRx", isDaemon = true) { runRxLoop() }
@@ -149,8 +160,13 @@ class RtpAudioSession(
             null
         }
         if (resolvedAddr != null && remotePort > 0) {
+            val changed = (this.remoteAddress != resolvedAddr || this.remotePort != remotePort)
             this.remoteAddress = resolvedAddr
             this.remotePort = remotePort
+            if (changed) {
+                symmetricRtpLatched.set(false)
+                loggedFirstRx.set(false)
+            }
             sendNatHolePunchPackets(resolvedAddr, remotePort)
         }
     }
@@ -296,6 +312,7 @@ class RtpAudioSession(
     }
 
     @SuppressLint("MissingPermission")
+    @Synchronized
     private fun startAudioRecord(stage: Int) {
         releaseAudioRecord()
         micStageIndex = stage
@@ -700,11 +717,39 @@ class RtpAudioSession(
                 if (payloadLen <= 0 || headerBytes >= len) continue
 
                 val pt = rxBuf[1].toInt() and 0x7F
-                if (pt != 0 && pt != 8) continue
+                if (pt != 0 && pt != 8) {
+                    if (pt != 101 && loggedUnsupportedPt.compareAndSet(false, true)) {
+                        onDiagnostic?.invoke(
+                            "Unsupported incoming RTP payload PT=$pt",
+                            "From ${rxPacket.address?.hostAddress}:${rxPacket.port}, expected 0 (PCMU) or 8 (PCMA)"
+                        )
+                    }
+                    continue
+                }
+
+                // Symmetric RTP NAT latching: if incoming voice packets arrive from a different
+                // public IP/port than SDP advertised (common on mobile data / symmetric NAT / SBCs),
+                // latch outgoing RTP directly to the verified source endpoint.
+                val rxAddr = rxPacket.address
+                val rxPort = rxPacket.port
+                if (rxAddr != null && !rxAddr.isLoopbackAddress && !rxAddr.isAnyLocalAddress && rxPort > 0) {
+                    val curAddr = remoteAddress
+                    val curPort = remotePort
+                    if (curAddr != rxAddr || curPort != rxPort) {
+                        if (symmetricRtpLatched.compareAndSet(false, true)) {
+                            remoteAddress = rxAddr
+                            remotePort = rxPort
+                            onDiagnostic?.invoke(
+                                "Symmetric RTP latched -> ${rxAddr.hostAddress}:$rxPort",
+                                "Replaced SDP endpoint ${curAddr?.hostAddress}:$curPort"
+                            )
+                        }
+                    }
+                }
 
                 if (loggedFirstRx.compareAndSet(false, true)) {
                     onDiagnostic?.invoke(
-                        "RTP RX flowing <- ${rxPacket.address?.hostAddress}:${rxPacket.port}",
+                        "RTP RX flowing <- ${rxAddr?.hostAddress}:$rxPort",
                         "PT=$pt payloadBytes=$payloadLen"
                     )
                 }

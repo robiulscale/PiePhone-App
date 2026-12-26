@@ -598,6 +598,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
                                 audioRouteManager.startCallAudioSession(
                                     preferSpeaker = call.isVideoCall && settings.value.defaultSpeakerForVideo
                                 )
+                                sipEngine.setPreferredOutputDevice(audioRouteManager.preferredDevice.value)
                             }
                             updateForegroundServiceState(enriched)
                         }

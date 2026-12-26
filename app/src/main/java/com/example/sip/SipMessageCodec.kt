@@ -303,10 +303,11 @@ object SipMessageCodec {
         cseq: Int,
         fromTag: String,
         sdpBody: String,
-        authHeader: String? = null
+        authHeader: String? = null,
+        branchOverride: String? = null
     ): String {
         val transportStr = account.transport.label
-        val branch = newBranch()
+        val branch = branchOverride?.takeIf { it.isNotBlank() } ?: newBranch()
         val fromName = account.displayName.ifBlank { account.username }
         val transportSuffix = if (account.transport == SipTransport.UDP) "" else ";transport=${transportStr.lowercase()}"
         val contactUri = "<sip:${account.username}@$localIp:$localPort$transportSuffix>"
@@ -376,10 +377,11 @@ object SipMessageCodec {
         fromTag: String,
         toTag: String?,
         routeHeaders: List<String> = emptyList(),
-        toUri: String = targetUri
+        toUri: String = targetUri,
+        branchOverride: String? = null
     ): String {
         val transportStr = account.transport.label
-        val branch = newBranch()
+        val branch = branchOverride?.takeIf { it.isNotBlank() } ?: newBranch()
         val toHeader = if (!toTag.isNullOrBlank()) "<$toUri>;tag=$toTag" else "<$toUri>"
         return buildString {
             append("ACK $targetUri SIP/2.0\r\n")
@@ -408,10 +410,11 @@ object SipMessageCodec {
         contentType: String? = null,
         body: String = "",
         routeHeaders: List<String> = emptyList(),
-        toUri: String = targetUri
+        toUri: String = targetUri,
+        branchOverride: String? = null
     ): String {
         val transportStr = account.transport.label
-        val branch = newBranch()
+        val branch = branchOverride?.takeIf { it.isNotBlank() } ?: newBranch()
         val toHeader = if (!toTag.isNullOrBlank()) "<$toUri>;tag=$toTag" else "<$toUri>"
         val bodyBytes = body.toByteArray(Charsets.UTF_8)
         return buildString {
