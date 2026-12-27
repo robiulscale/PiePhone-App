@@ -182,3 +182,17 @@ data class SoftphoneSettings(
     val pushDeviceToken: String = "",
     val redactSensitiveLogs: Boolean = true
 )
+
+/**
+ * Removes visual separators (spaces, hyphens, dashes, parentheses) from numeric phone numbers
+ * so values like "017-540-86293" or "+880 1744-426324" render continuously without breaks.
+ * Leaves text labels (e.g. "Private Number") and SIP URIs untouched.
+ */
+fun stripPhoneFormatting(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    val looksLikePhone = trimmed.any { it.isDigit() } &&
+        trimmed.all { it.isDigit() || it in "+*#,;-.–—() \t\u00A0\u200B\u2010\u2011\u2012\u2013\u2014\u2212" }
+    if (!looksLikePhone) return trimmed
+    return trimmed.replace(Regex("[\\s\\u00A0\\u200B\\-\\u2010\\u2011\\u2012\\u2013\\u2014\\u2212()]+"), "")
+}

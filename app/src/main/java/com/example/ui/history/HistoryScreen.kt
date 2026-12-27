@@ -66,6 +66,7 @@ import com.example.core.model.CallDirection
 import com.example.core.model.CallHistoryItem
 import com.example.core.model.CallOutcome
 import com.example.core.model.DeviceContact
+import com.example.core.model.stripPhoneFormatting
 import com.example.telecom.SimCallManager
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.SimNumberBadge
@@ -680,11 +681,12 @@ private fun extractCleanRecentsNumber(raw: String): String {
     } else {
         trimmed
     }
-    return insideAngle
+    val cleaned = insideAngle
         .removePrefix("tel:")
         .removePrefix("sips:")
         .removePrefix("sip:")
         .substringBefore("@")
         .substringBefore(";")
         .trim()
+    return stripPhoneFormatting(cleaned)
 }

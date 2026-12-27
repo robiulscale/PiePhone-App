@@ -15,6 +15,7 @@ import com.example.core.model.RecordingItem
 import com.example.core.model.SipAccount
 import com.example.core.model.SipTransport
 import com.example.core.model.SoftphoneSettings
+import com.example.core.model.stripPhoneFormatting
 import com.example.core.security.KeystoreSecretStore
 import com.example.data.database.CallHistoryEntity
 import com.example.data.database.FavoriteContactEntity
@@ -211,7 +212,7 @@ class SoftphoneRepository(
                         else -> "SIM 1"
                     }
 
-                    val cleanNum = number.ifBlank { "Private Number" }
+                    val cleanNum = if (number.isBlank()) "Private Number" else stripPhoneFormatting(number)
                     val displayName = cachedName.ifBlank { cleanNum }
 
                     items.add(
@@ -241,14 +242,16 @@ class SoftphoneRepository(
         ) {
             return@withContext false
         }
-        val cleanNumber = item.remoteNumberOrUri
-            .removePrefix("tel:")
-            .removePrefix("sip:")
-            .removePrefix("sips:")
-            .substringBefore("@")
-            .substringBefore(";")
-            .trim()
-            .ifBlank { item.remoteDisplayName.trim() }
+        val cleanNumber = stripPhoneFormatting(
+            item.remoteNumberOrUri
+                .removePrefix("tel:")
+                .removePrefix("sip:")
+                .removePrefix("sips:")
+                .substringBefore("@")
+                .substringBefore(";")
+                .trim()
+                .ifBlank { item.remoteDisplayName.trim() }
+        )
         if (cleanNumber.isBlank()) return@withContext false
 
         val callType = when (item.direction) {
@@ -375,8 +378,9 @@ class SoftphoneRepository(
                 while (c.moveToNext()) {
                     val id = if (idIdx >= 0) c.getString(idIdx).orEmpty() else continue
                     val name = if (nameIdx >= 0) c.getString(nameIdx).orEmpty().trim() else ""
-                    val num = if (numIdx >= 0) c.getString(numIdx).orEmpty().trim() else ""
-                    if (id.isBlank() || num.isBlank()) continue
+                    val rawNum = if (numIdx >= 0) c.getString(numIdx).orEmpty().trim() else ""
+                    if (id.isBlank() || rawNum.isBlank()) continue
+                    val num = stripPhoneFormatting(rawNum)
                     val normalizedNum = num.replace(Regex("[\\s\\-()]+"), "")
                     val entry = contactMap.getOrPut(id) { name to mutableListOf() }
                     if (entry.second.none { it.replace(Regex("[\\s\\-()]+"), "") == normalizedNum }) {
