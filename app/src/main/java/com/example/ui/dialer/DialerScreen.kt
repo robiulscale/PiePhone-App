@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,8 +19,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.AccountBalanceWallet
@@ -184,12 +187,45 @@ fun DialerScreen(
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Transparent),
         contentAlignment = Alignment.TopCenter
     ) {
+        val compactHeight = maxHeight < 650.dp
+        val veryCompactHeight = maxHeight < 560.dp
+        val keySize = when {
+            veryCompactHeight -> 54.dp
+            compactHeight -> 62.dp
+            else -> 72.dp
+        }
+        val keyRowSpacing = when {
+            veryCompactHeight -> 6.dp
+            compactHeight -> 8.dp
+            else -> 12.dp
+        }
+        val callBtnSize = when {
+            veryCompactHeight -> 58.dp
+            compactHeight -> 62.dp
+            else -> 68.dp
+        }
+        val sideBtnSize = when {
+            veryCompactHeight -> 48.dp
+            compactHeight -> 50.dp
+            else -> 54.dp
+        }
+        val keypadTopGap = when {
+            veryCompactHeight -> 6.dp
+            compactHeight -> 8.dp
+            else -> 12.dp
+        }
+        val actionTopGap = when {
+            veryCompactHeight -> 8.dp
+            compactHeight -> 12.dp
+            else -> 16.dp
+        }
+
         Column(
             modifier = Modifier
                 .widthIn(max = 560.dp)
@@ -335,110 +371,127 @@ fun DialerScreen(
                 }
             }
 
-            // Frosted Glass Matched Contact Suggestions
-            if (matchedContacts.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(8.dp))
-                LiquidGlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(22.dp)
-                ) {
-                    Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                        matchedContacts.forEachIndexed { idx, (contact, phone) ->
-                            val avatarColor = DIALER_AVATAR_COLORS[abs(contact.displayName.hashCode()) % DIALER_AVATAR_COLORS.size]
-                            val firstChar = contact.displayName.firstOrNull()
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onOpenContactDetail(contact) }
-                                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                                    .testTag("dialer_suggestion_$idx"),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
+            // Flexible middle area: contact suggestions scroll inside weight(1f) so they NEVER push
+            // the dialed number, keypad, or green Call button below the bottom nav bar.
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                verticalArrangement = Arrangement.Bottom,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                if (matchedContacts.isNotEmpty()) {
+                    LiquidGlassCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .padding(top = 6.dp, bottom = 4.dp),
+                        shape = RoundedCornerShape(22.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .verticalScroll(rememberScrollState())
+                                .padding(vertical = 2.dp)
+                        ) {
+                            matchedContacts.forEachIndexed { idx, (contact, phone) ->
+                                val avatarColor = DIALER_AVATAR_COLORS[abs(contact.displayName.hashCode()) % DIALER_AVATAR_COLORS.size]
+                                val firstChar = contact.displayName.firstOrNull()
+                                Row(
                                     modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(avatarColor.copy(alpha = 0.88f)),
-                                    contentAlignment = Alignment.Center
+                                        .fillMaxWidth()
+                                        .clickable { onOpenContactDetail(contact) }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        .testTag("dialer_suggestion_$idx"),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .background(avatarColor.copy(alpha = 0.88f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = firstChar?.uppercaseChar()?.toString() ?: "#",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = Color.White
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(10.dp))
                                     Text(
-                                        text = firstChar?.uppercaseChar()?.toString() ?: "#",
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                        color = Color.White
+                                        text = highlightDialQuery(contact.displayName, dialInput),
+                                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = highlightDialQuery(phone, dialInput),
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontFamily = JetBrainsMono,
+                                            fontSize = 12.sp
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
                                     )
                                 }
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Text(
-                                    text = highlightDialQuery(contact.displayName, dialInput),
-                                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = highlightDialQuery(phone, dialInput),
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontFamily = JetBrainsMono,
-                                        fontSize = 12.sp
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1
-                                )
-                            }
-                            if (idx < matchedContacts.lastIndex) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(start = 58.dp, end = 12.dp),
-                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
-                                )
+                                if (idx < matchedContacts.lastIndex) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(start = 52.dp, end = 12.dp),
+                                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                                    )
+                                }
                             }
                         }
                     }
                 }
+
+                // Dialed Number / SIP URI display
+                OutlinedTextField(
+                    value = numberFieldValue,
+                    onValueChange = { updated ->
+                        textSelection = updated.selection
+                        if (updated.text != dialInput) {
+                            onDialInputChanged(updated.text)
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp)
+                        .testTag("dialer_number_input"),
+                    textStyle = MaterialTheme.typography.displaySmall.copy(
+                        fontFamily = JetBrainsMono,
+                        textAlign = TextAlign.Center,
+                        textDirection = TextDirection.Ltr,
+                        fontSize = when {
+                            dialInput.length > 13 -> 24.sp
+                            compactHeight -> 30.sp
+                            else -> 36.sp
+                        },
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 1.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    ),
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        cursorColor = MaterialTheme.colorScheme.primary,
+                        focusedBorderColor = Color.Transparent,
+                        unfocusedBorderColor = Color.Transparent,
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent
+                    )
+                )
             }
 
-            Spacer(modifier = Modifier.weight(1f))
+            Spacer(modifier = Modifier.height(keypadTopGap))
 
-            // Dialed Number / SIP URI display
-            OutlinedTextField(
-                value = numberFieldValue,
-                onValueChange = { updated ->
-                    textSelection = updated.selection
-                    if (updated.text != dialInput) {
-                        onDialInputChanged(updated.text)
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp)
-                    .testTag("dialer_number_input"),
-                textStyle = MaterialTheme.typography.displaySmall.copy(
-                    fontFamily = JetBrainsMono,
-                    textAlign = TextAlign.Center,
-                    textDirection = TextDirection.Ltr,
-                    fontSize = if (dialInput.length > 13) 26.sp else 36.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 1.sp,
-                    color = MaterialTheme.colorScheme.onSurface
-                ),
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-                    cursorColor = MaterialTheme.colorScheme.primary,
-                    focusedBorderColor = Color.Transparent,
-                    unfocusedBorderColor = Color.Transparent,
-                    focusedContainerColor = Color.Transparent,
-                    unfocusedContainerColor = Color.Transparent
-                )
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // iPhone-style Circular Translucent Liquid Glass 3x4 Keypad
+            // iPhone-style Circular Translucent Liquid Glass 3x4 Keypad (adaptively sized)
             Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(keyRowSpacing),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -450,7 +503,7 @@ fun DialerScreen(
                     ) {
                         row.forEach { key ->
                             LiquidGlassCircleButton(
-                                size = 74.dp,
+                                size = keySize,
                                 elevated = !isDark,
                                 onClick = {
                                     textSelection = null
@@ -471,9 +524,13 @@ fun DialerScreen(
                                     Text(
                                         text = key.digit.toString(),
                                         style = MaterialTheme.typography.headlineLarge.copy(
-                                            fontSize = 31.sp,
+                                            fontSize = when {
+                                                veryCompactHeight -> 24.sp
+                                                compactHeight -> 27.sp
+                                                else -> 31.sp
+                                            },
                                             fontWeight = FontWeight.Normal,
-                                            lineHeight = 34.sp
+                                            lineHeight = if (compactHeight) 28.sp else 34.sp
                                         ),
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
@@ -482,20 +539,20 @@ fun DialerScreen(
                                             imageVector = Icons.Filled.Voicemail,
                                             contentDescription = null,
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(12.dp)
+                                            modifier = Modifier.size(if (compactHeight) 10.dp else 12.dp)
                                         )
-                                    } else if (key.sub.isNotEmpty()) {
+                                    } else if (key.sub.isNotEmpty() && !veryCompactHeight) {
                                         Text(
                                             text = key.sub,
                                             style = MaterialTheme.typography.labelSmall.copy(
-                                                fontSize = 9.5.sp,
-                                                letterSpacing = 1.2.sp,
+                                                fontSize = if (compactHeight) 8.5.sp else 9.5.sp,
+                                                letterSpacing = 1.1.sp,
                                                 fontWeight = FontWeight.SemiBold
                                             ),
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
-                                    } else {
-                                        Spacer(modifier = Modifier.height(11.dp))
+                                    } else if (!veryCompactHeight) {
+                                        Spacer(modifier = Modifier.height(10.dp))
                                     }
                                 }
                             }
@@ -504,7 +561,7 @@ fun DialerScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(actionTopGap))
 
             // 3-slot Bottom Action Row: Glass Video Call | Emerald Glass Call | Glass Backspace
             Row(
@@ -513,11 +570,11 @@ fun DialerScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
-                    modifier = Modifier.size(width = 74.dp, height = 70.dp),
+                    modifier = Modifier.size(width = keySize, height = callBtnSize),
                     contentAlignment = Alignment.Center
                 ) {
                     LiquidGlassCircleButton(
-                        size = 54.dp,
+                        size = sideBtnSize,
                         onClick = {
                             if (dialInput.isNotBlank()) {
                                 onSipVideoCall(dialInput)
@@ -531,7 +588,7 @@ fun DialerScreen(
                             imageVector = Icons.Filled.Videocam,
                             contentDescription = "SIP Video Call",
                             tint = if (dialInput.isNotBlank()) EmeraldCall else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.size(if (compactHeight) 22.dp else 24.dp)
                         )
                     }
                 }
@@ -551,7 +608,7 @@ fun DialerScreen(
                     ),
                     shadowElevation = 8.dp,
                     modifier = Modifier
-                        .size(70.dp)
+                        .size(callBtnSize)
                         .clip(CircleShape)
                         .clickable(onClick = onCallClick)
                         .testTag("dialer_call_button")
@@ -561,18 +618,18 @@ fun DialerScreen(
                             imageVector = Icons.Filled.Call,
                             contentDescription = "Place Call",
                             tint = Color.White,
-                            modifier = Modifier.size(31.dp)
+                            modifier = Modifier.size(if (compactHeight) 27.dp else 30.dp)
                         )
                     }
                 }
 
                 Box(
-                    modifier = Modifier.size(width = 74.dp, height = 70.dp),
+                    modifier = Modifier.size(width = keySize, height = callBtnSize),
                     contentAlignment = Alignment.Center
                 ) {
                     if (dialInput.isNotEmpty()) {
                         LiquidGlassCircleButton(
-                            size = 54.dp,
+                            size = sideBtnSize,
                             onClick = {
                                 textSelection = null
                                 onBackspace()
@@ -587,7 +644,7 @@ fun DialerScreen(
                                 imageVector = Icons.AutoMirrored.Filled.Backspace,
                                 contentDescription = "Delete digit",
                                 tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(if (compactHeight) 20.dp else 22.dp)
                             )
                         }
                     }
@@ -595,7 +652,7 @@ fun DialerScreen(
             }
 
             // Clearance above the floating Liquid Glass navigation dock
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(if (compactHeight) 8.dp else 12.dp))
         }
     }
 }

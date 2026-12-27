@@ -1719,11 +1719,7 @@ class KotlinSipEngine(
                             )
                         }
                     }
-                    val friendlyStatus = when {
-                        resp.statusCode == 180 -> "Ringing…"
-                        callCtx.session.statusMessage == "Ringing…" -> "Ringing…"
-                        else -> "Connecting…"
-                    }
+                    val friendlyStatus = "Ringing…"
                     if (callCtx.session.state != CallState.CONNECTED) {
                         callCtx.session = callCtx.session.copy(
                             state = CallState.RINGING_OUTGOING,
