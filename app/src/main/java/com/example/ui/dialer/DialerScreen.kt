@@ -109,7 +109,6 @@ fun DialerScreen(
     contacts: List<DeviceContact>,
     accounts: List<SipAccount>,
     accountStates: Map<Long, AccountRuntimeState>,
-    isDefaultDialer: Boolean,
     onDigitPress: (Char) -> Unit,
     onDialInputChanged: (String) -> Unit,
     onBackspace: () -> Unit,
@@ -120,7 +119,6 @@ fun DialerScreen(
     onOpenSearch: () -> Unit,
     onOpenAccounts: () -> Unit,
     onOpenSettings: () -> Unit,
-    onRequestDefaultDialer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalIsDarkTheme.current
@@ -357,15 +355,6 @@ fun DialerScreen(
                                     onOpenSettings()
                                 }
                             )
-                            if (!isDefaultDialer) {
-                                DropdownMenuItem(
-                                    text = { Text("Set as Default Dialer") },
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        onRequestDefaultDialer()
-                                    }
-                                )
-                            }
                         }
                     }
                 }

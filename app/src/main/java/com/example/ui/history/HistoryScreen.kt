@@ -105,7 +105,6 @@ private data class ResolvedHistoryEntry(
 fun HistoryScreen(
     history: List<CallHistoryItem>,
     contacts: List<DeviceContact>,
-    isDefaultDialer: Boolean,
     hasCallLogPermission: Boolean = true,
     onRequestCallLogPermission: () -> Unit = {},
     onCallClick: (String) -> Unit,
@@ -114,7 +113,6 @@ fun HistoryScreen(
     onClearAll: () -> Unit,
     onOpenAccounts: () -> Unit,
     onOpenSettings: () -> Unit,
-    onRequestDefaultDialer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var filter by remember { mutableStateOf(HistoryFilter.ALL) }
@@ -174,7 +172,11 @@ fun HistoryScreen(
             val isSim = item.accountId == SimCallManager.SIM_ACCOUNT_ID
             val matchesFilter = when (filter) {
                 HistoryFilter.ALL -> true
-                HistoryFilter.MISSED -> item.outcome == CallOutcome.MISSED || item.outcome == CallOutcome.DECLINED
+                HistoryFilter.MISSED -> item.direction == CallDirection.INCOMING && (
+                    item.outcome == CallOutcome.MISSED ||
+                        item.outcome == CallOutcome.DECLINED ||
+                        item.outcome == CallOutcome.FAILED
+                    )
                 HistoryFilter.INCOMING -> item.direction == CallDirection.INCOMING
                 HistoryFilter.OUTGOING -> item.direction == CallDirection.OUTGOING
                 HistoryFilter.SIP -> !isSim
@@ -316,15 +318,6 @@ fun HistoryScreen(
                                     onOpenSettings()
                                 }
                             )
-                            if (!isDefaultDialer) {
-                                DropdownMenuItem(
-                                    text = { Text("Set as Default Dialer") },
-                                    onClick = {
-                                        showMoreMenu = false
-                                        onRequestDefaultDialer()
-                                    }
-                                )
-                            }
                             if (history.isNotEmpty()) {
                                 DropdownMenuItem(
                                     text = { Text("Clear all recents", color = CoralDanger) },
@@ -512,9 +505,11 @@ private fun RecentsRowItem(
     onDelete: () -> Unit
 ) {
     val isSimRecord = item.accountId == SimCallManager.SIM_ACCOUNT_ID
-    val isMissed = item.outcome == CallOutcome.MISSED ||
-        item.outcome == CallOutcome.DECLINED ||
-        item.outcome == CallOutcome.FAILED
+    val isMissed = item.direction == CallDirection.INCOMING && (
+        item.outcome == CallOutcome.MISSED ||
+            item.outcome == CallOutcome.DECLINED ||
+            item.outcome == CallOutcome.FAILED
+        )
     val dirIcon = when {
         isMissed -> Icons.AutoMirrored.Filled.CallMissed
         item.direction == CallDirection.INCOMING -> Icons.AutoMirrored.Filled.CallReceived

@@ -15,6 +15,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.example.core.model.CallState
 import com.example.remote.BroadcastNotificationHelper
 import com.example.telecom.MissedCallNotificationHelper
+import com.example.telecom.SipForegroundService
 import com.example.ui.MySoftphoneRoot
 import com.example.ui.SoftphoneViewModel
 import kotlinx.coroutines.launch
@@ -84,6 +85,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleDialIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(SipForegroundService.EXTRA_ANSWER_SIP_CALL, false) == true) {
+            intent.removeExtra(SipForegroundService.EXTRA_ANSWER_SIP_CALL)
+            viewModel.answerIncomingCall(isVideo = false)
+        }
         if (intent?.getBooleanExtra(MissedCallNotificationHelper.EXTRA_OPEN_RECENTS, false) == true) {
             intent.removeExtra(MissedCallNotificationHelper.EXTRA_OPEN_RECENTS)
             viewModel.requestOpenRecents()

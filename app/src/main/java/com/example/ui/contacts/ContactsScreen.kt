@@ -92,12 +92,10 @@ private val CONTACTS_STRIP_REGEX = Regex("[\\s\\-()]+")
 fun ContactsScreen(
     contacts: List<DeviceContact>,
     hasContactsPermission: Boolean,
-    isDefaultDialer: Boolean,
     onRequestContactsPermission: () -> Unit,
     onOpenContactDetail: (DeviceContact) -> Unit,
     onOpenAccounts: () -> Unit,
     onOpenSettings: () -> Unit,
-    onRequestDefaultDialer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -227,15 +225,6 @@ fun ContactsScreen(
                                 onOpenSettings()
                             }
                         )
-                        if (!isDefaultDialer) {
-                            DropdownMenuItem(
-                                text = { Text("Set as Default Dialer") },
-                                onClick = {
-                                    showMoreMenu = false
-                                    onRequestDefaultDialer()
-                                }
-                            )
-                        }
                     }
                 }
             }

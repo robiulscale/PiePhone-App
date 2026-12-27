@@ -1,12 +1,10 @@
 package com.example.ui
 
 import android.Manifest
-import android.app.role.RoleManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.telecom.TelecomManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -108,7 +106,6 @@ import com.example.remote.InAppUpdateState
 import com.example.remote.ProFeature
 import com.example.remote.RemoteBannerPrefs
 import com.example.remote.isFeatureLocked
-import com.example.telecom.SimCallManager
 import com.example.ui.accounts.AccountsScreen
 import com.example.ui.accounts.DEFAULT_AMARIP_PORTAL_URL
 import com.example.ui.admin.AdminPanelDialog
@@ -158,7 +155,6 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
     val currentAudioRoute by viewModel.currentAudioRoute.collectAsStateWithLifecycle()
     val availableAudioRoutes by viewModel.availableAudioRoutes.collectAsStateWithLifecycle()
     val isNetworkOnline by viewModel.isNetworkOnline.collectAsStateWithLifecycle()
-    val isDefaultDialer by viewModel.isDefaultDialer.collectAsStateWithLifecycle()
     val remoteConfig by viewModel.remoteConfig.collectAsStateWithLifecycle()
     val publishedNotices by viewModel.publishedNotices.collectAsStateWithLifecycle()
     val socialLinks by viewModel.socialLinks.collectAsStateWithLifecycle()
@@ -303,67 +299,9 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
         pendingSimAction = null
     }
 
-    val defaultDialerLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) {
-        viewModel.refreshDefaultDialerStatus()
-        val readLogGranted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.READ_CALL_LOG
-        ) == PackageManager.PERMISSION_GRANTED
-        val writeLogGranted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.WRITE_CALL_LOG
-        ) == PackageManager.PERMISSION_GRANTED
-        viewModel.onCallLogPermissionUpdated(readLogGranted, writeLogGranted)
-        coroutineScope.launch {
-            if (SimCallManager.isDefaultDialer(context)) {
-                snackbarHostState.showSnackbar("Pi Phone is now your primary Phone dialer.")
-                if (!readLogGranted || !writeLogGranted) {
-                    callLogPermissionLauncher.launch(
-                        arrayOf(
-                            Manifest.permission.READ_CALL_LOG,
-                            Manifest.permission.WRITE_CALL_LOG
-                        )
-                    )
-                }
-            } else {
-                snackbarHostState.showSnackbar("Default dialer change was cancelled.")
-            }
-        }
-    }
-
-    fun requestDefaultDialerRole() {
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val roleManager = context.getSystemService(RoleManager::class.java)
-                if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_DIALER)) {
-                    if (!roleManager.isRoleHeld(RoleManager.ROLE_DIALER)) {
-                        defaultDialerLauncher.launch(
-                            roleManager.createRequestRoleIntent(RoleManager.ROLE_DIALER)
-                        )
-                    } else {
-                        viewModel.refreshDefaultDialerStatus()
-                    }
-                    return
-                }
-            }
-            @Suppress("DEPRECATION")
-            val intent = Intent(TelecomManager.ACTION_CHANGE_DEFAULT_DIALER).apply {
-                putExtra(TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME, context.packageName)
-            }
-            defaultDialerLauncher.launch(intent)
-        }.onFailure {
-            coroutineScope.launch {
-                snackbarHostState.showSnackbar("Unable to open Default Phone App settings on this device.")
-            }
-        }
-    }
-
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refreshDefaultDialerStatus()
                 hasPhoneStatePermission = ContextCompat.checkSelfPermission(
                     context,
                     Manifest.permission.READ_PHONE_STATE
@@ -457,7 +395,7 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
         }
     }
 
-    val simSlots = remember(isDefaultDialer, hasPhoneStatePermission, pendingCallTarget) {
+    val simSlots = remember(hasPhoneStatePermission, pendingCallTarget) {
         viewModel.getSimSlots()
     }
 
@@ -637,7 +575,6 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                                     contacts = contacts,
                                     accounts = accounts,
                                     accountStates = accountStates,
-                                    isDefaultDialer = isDefaultDialer,
                                     onDigitPress = viewModel::appendDialDigit,
                                     onDialInputChanged = viewModel::setDialInput,
                                     onBackspace = viewModel::backspaceDialInput,
@@ -659,8 +596,7 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                                     },
                                     onOpenSearch = { navigateTo(ROUTE_CONTACTS) },
                                     onOpenAccounts = { navController.navigate(ROUTE_ACCOUNTS) },
-                                    onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
-                                    onRequestDefaultDialer = ::requestDefaultDialerRole
+                                    onOpenSettings = { navController.navigate(ROUTE_SETTINGS) }
                                 )
                             }
 
@@ -669,7 +605,6 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                                 HistoryScreen(
                                     history = history,
                                     contacts = contacts,
-                                    isDefaultDialer = isDefaultDialer,
                                     hasCallLogPermission = hasCallLogPermission,
                                     onRequestCallLogPermission = {
                                         callLogPermissionLauncher.launch(
@@ -687,8 +622,7 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                                     onDeleteItem = viewModel::deleteHistoryItem,
                                     onClearAll = viewModel::clearCallHistory,
                                     onOpenAccounts = { navController.navigate(ROUTE_ACCOUNTS) },
-                                    onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
-                                    onRequestDefaultDialer = ::requestDefaultDialerRole
+                                    onOpenSettings = { navController.navigate(ROUTE_SETTINGS) }
                                 )
                             }
 
@@ -696,7 +630,6 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                                 ContactsScreen(
                                     contacts = contacts,
                                     hasContactsPermission = hasContactsPermission,
-                                    isDefaultDialer = isDefaultDialer,
                                     onRequestContactsPermission = {
                                         contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
                                     },
@@ -704,8 +637,7 @@ fun MySoftphoneRoot(viewModel: SoftphoneViewModel) {
                                         selectedContactForDetail = contact
                                     },
                                     onOpenAccounts = { navController.navigate(ROUTE_ACCOUNTS) },
-                                    onOpenSettings = { navController.navigate(ROUTE_SETTINGS) },
-                                    onRequestDefaultDialer = ::requestDefaultDialerRole
+                                    onOpenSettings = { navController.navigate(ROUTE_SETTINGS) }
                                 )
                             }
 

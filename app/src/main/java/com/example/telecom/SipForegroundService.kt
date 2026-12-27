@@ -17,12 +17,18 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
+import com.example.MySoftphoneApp
 import com.example.R
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class SipForegroundService : Service() {
 
     private var cpuWakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -44,6 +50,24 @@ class SipForegroundService : Service() {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
+            }
+            ACTION_DECLINE_SIP_CALL -> {
+                val app = application as? MySoftphoneApp
+                app?.incomingRingtonePlayer?.stop()
+                val activeSip = app?.sipEngine?.activeCall?.value
+                if (activeSip != null && !activeSip.isSimCall) {
+                    serviceScope.launch {
+                        runCatching { app.sipEngine.rejectCall(activeSip.callId) }
+                    }
+                }
+                clearIncomingNotification(this)
+                releaseCallLocks()
+                val notification = buildOngoingNotification(
+                    this,
+                    "Pi Phone Ready",
+                    "Listening for incoming SIP calls"
+                )
+                startWithType(ONGOING_NOTIFICATION_ID, notification, includeMic = false)
             }
             ACTION_INCOMING_CALL -> {
                 val caller = intent.getStringExtra(EXTRA_CALLER) ?: "Unknown Caller"
@@ -152,12 +176,14 @@ class SipForegroundService : Service() {
 
         const val ACTION_START_OR_UPDATE = "com.example.telecom.ACTION_START_OR_UPDATE"
         const val ACTION_INCOMING_CALL = "com.example.telecom.ACTION_INCOMING_CALL"
+        const val ACTION_DECLINE_SIP_CALL = "com.example.telecom.ACTION_DECLINE_SIP_CALL"
         const val ACTION_STOP = "com.example.telecom.ACTION_STOP"
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_BODY = "extra_body"
         const val EXTRA_IS_ACTIVE_CALL = "extra_is_active_call"
         const val EXTRA_CALLER = "extra_caller"
         const val EXTRA_ACCOUNT = "extra_account"
+        const val EXTRA_ANSWER_SIP_CALL = "extra_answer_sip_call"
 
         fun ensureChannels(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -215,8 +241,9 @@ class SipForegroundService : Service() {
 
         fun buildIncomingCallNotification(context: Context, caller: String, account: String): Notification {
             ensureChannels(context)
+            val isSipIncoming = !account.equals("SIM", ignoreCase = true)
             val launchIntent = Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
             val pi = PendingIntent.getActivity(
                 context,
@@ -224,19 +251,45 @@ class SipForegroundService : Service() {
                 launchIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            return NotificationCompat.Builder(context, CHANNEL_INCOMING)
+            val builder = NotificationCompat.Builder(context, CHANNEL_INCOMING)
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle("Incoming Call")
                 .setContentText("$caller via $account")
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setSilent(true)
+                .setOngoing(true)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setNumber(0)
                 .setBadgeIconType(NotificationCompat.BADGE_ICON_NONE)
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setFullScreenIntent(pi, true)
                 .setContentIntent(pi)
-                .setAutoCancel(true)
-                .build()
+                .setAutoCancel(false)
+
+            if (isSipIncoming) {
+                val answerIntent = Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    putExtra(EXTRA_ANSWER_SIP_CALL, true)
+                }
+                val answerPi = PendingIntent.getActivity(
+                    context,
+                    102,
+                    answerIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val declineIntent = Intent(context, SipForegroundService::class.java).apply {
+                    action = ACTION_DECLINE_SIP_CALL
+                }
+                val declinePi = PendingIntent.getService(
+                    context,
+                    103,
+                    declineIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Decline", declinePi)
+                builder.addAction(android.R.drawable.ic_menu_call, "Answer", answerPi)
+            }
+            return builder.build()
         }
 
         fun clearIncomingNotification(context: Context) {

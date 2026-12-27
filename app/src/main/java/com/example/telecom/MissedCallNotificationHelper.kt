@@ -9,7 +9,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
-import android.telecom.TelecomManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
@@ -129,13 +128,6 @@ object MissedCallNotificationHelper {
                         nm.cancel(sbn.tag, sbn.id)
                     }
                 }
-            }
-        }
-        runCatching {
-            val tm = appCtx.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
-            if (tm != null && tm.defaultDialerPackage == appCtx.packageName) {
-                @Suppress("DEPRECATION")
-                tm.cancelMissedCallsNotification()
             }
         }
         if (resetInAppCounter) {

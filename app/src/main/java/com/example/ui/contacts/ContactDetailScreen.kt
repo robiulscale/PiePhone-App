@@ -592,9 +592,11 @@ private fun ContactHistoryRow(
     item: CallHistoryItem,
     onClick: () -> Unit
 ) {
-    val isMissed = item.outcome == CallOutcome.MISSED ||
-        item.outcome == CallOutcome.DECLINED ||
-        item.outcome == CallOutcome.FAILED
+    val isMissed = item.direction == CallDirection.INCOMING && (
+        item.outcome == CallOutcome.MISSED ||
+            item.outcome == CallOutcome.DECLINED ||
+            item.outcome == CallOutcome.FAILED
+        )
     val dirIcon = when {
         isMissed -> Icons.AutoMirrored.Filled.CallMissed
         item.direction == CallDirection.INCOMING -> Icons.AutoMirrored.Filled.CallReceived

@@ -136,9 +136,6 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
     private val _isNetworkOnline = MutableStateFlow(checkCurrentNetworkOnline())
     val isNetworkOnline: StateFlow<Boolean> = _isNetworkOnline.asStateFlow()
 
-    private val _isDefaultDialer = MutableStateFlow(SimCallManager.isDefaultDialer(app))
-    val isDefaultDialer: StateFlow<Boolean> = _isDefaultDialer.asStateFlow()
-
     val isSipCallReady: StateFlow<Boolean> = combine(
         _isNetworkOnline,
         accounts,
@@ -327,6 +324,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
     private var audioHealthWatchdogJob: Job? = null
     private var callLogObserver: ContentObserver? = null
     private var callLogRefreshJob: Job? = null
+    private var lastForegroundServiceKey: String? = null
     private val balanceHttpClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
@@ -390,6 +388,13 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             settings.collect { s ->
                 sipEngine.updateSettings(s)
+                updateForegroundServiceState(activeCall.value)
+            }
+        }
+
+        viewModelScope.launch {
+            accountStates.collect {
+                updateForegroundServiceState(activeCall.value)
             }
         }
 
@@ -520,8 +525,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 )
                 if (record.direction == CallDirection.INCOMING &&
-                    record.outcome == CallOutcome.MISSED &&
-                    _isDefaultDialer.value
+                    record.outcome == CallOutcome.MISSED
                 ) {
                     MissedCallNotificationHelper.notifyMissedCall(
                         context = app,
@@ -650,10 +654,6 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
-    fun refreshDefaultDialerStatus() {
-        _isDefaultDialer.value = SimCallManager.isDefaultDialer(app)
-    }
-
     fun getSimSlots(): List<SimSlotOption> = simCallManager.getSimSlots()
 
     fun getSelectedAccount(): SipAccount? {
@@ -764,7 +764,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
                 app,
                 Manifest.permission.READ_CALL_LOG
             ) == PackageManager.PERMISSION_GRANTED
-            if (!SimCallManager.isDefaultDialer(app) && !hasReadCallLog) {
+            if (!hasReadCallLog) {
                 viewModelScope.launch {
                     repository.recordCallHistory(
                         CallHistoryItem(
@@ -792,7 +792,7 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun answerIncomingCall(isVideo: Boolean) {
         incomingRingtonePlayer.stop()
-        val call = activeCall.value ?: return
+        val call = activeCall.value ?: sipEngine.activeCall.value ?: return
         if (call.isSimCall) {
             simCallManager.answerSimCall()
         } else {
@@ -1772,27 +1772,49 @@ class SoftphoneViewModel(application: Application) : AndroidViewModel(applicatio
             call.state != CallState.ENDED && call.state != CallState.IDLE
         if (hasActiveSipCall || isSimRecording) {
             val active = call!!
+            val title = "Call: ${active.remoteDisplayName}"
+            val body = "${active.state.label} • ${active.accountName}"
+            val key = "ACTIVE|$title|$body"
+            if (lastForegroundServiceKey == key) return
+            lastForegroundServiceKey = key
             SipForegroundService.startOrUpdate(
                 context = app,
-                title = "Call: ${active.remoteDisplayName}",
-                body = "${active.state.label} • ${active.accountName}",
+                title = title,
+                body = body,
                 isActiveCall = true
             )
             return
         }
         if (!settings.value.foregroundServiceEnabled) {
-            SipForegroundService.stop(app)
+            if (lastForegroundServiceKey != null) {
+                lastForegroundServiceKey = null
+                SipForegroundService.stop(app)
+            }
             return
         }
-        if (accountStates.value.values.any { it.status == RegistrationStatus.REGISTERED }) {
+        val hasRegistered = accountStates.value.values.any { it.status == RegistrationStatus.REGISTERED }
+        val hasEnabledWhileOnline = _isNetworkOnline.value && accounts.value.any { it.isEnabled }
+        if (hasRegistered || hasEnabledWhileOnline) {
+            val title = "Pi Phone Ready"
+            val body = if (hasRegistered) {
+                "SIP account registered for incoming calls"
+            } else {
+                "Listening for incoming SIP calls"
+            }
+            val key = "READY|$title|$body"
+            if (lastForegroundServiceKey == key) return
+            lastForegroundServiceKey = key
             SipForegroundService.startOrUpdate(
                 context = app,
-                title = "Pi Phone Ready",
-                body = "SIP account registered for incoming calls",
+                title = title,
+                body = body,
                 isActiveCall = false
             )
         } else {
-            SipForegroundService.stop(app)
+            if (lastForegroundServiceKey != null) {
+                lastForegroundServiceKey = null
+                SipForegroundService.stop(app)
+            }
         }
     }
 

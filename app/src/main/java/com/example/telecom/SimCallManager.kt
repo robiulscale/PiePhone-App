@@ -67,8 +67,7 @@ internal data class SimAccountResolutionInput(
 )
 
 /**
- * Coordinates cellular SIM calls through Android TelecomManager and SoftphoneInCallService
- * when MySoftphone is used as the device's Primary Phone App or offline SIM dialer.
+ * Coordinates outgoing cellular SIM calls through Android TelecomManager.
  */
 class SimCallManager(private val context: Context) {
 
@@ -609,17 +608,6 @@ class SimCallManager(private val context: Context) {
 
     companion object {
         const val SIM_ACCOUNT_ID = -100L
-
-        fun isDefaultDialer(context: Context): Boolean {
-            val telecom = context.getSystemService(Context.TELECOM_SERVICE) as TelecomManager
-            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val roleMgr = context.getSystemService(android.app.role.RoleManager::class.java)
-                roleMgr?.isRoleHeld(android.app.role.RoleManager.ROLE_DIALER) == true ||
-                    telecom.defaultDialerPackage == context.packageName
-            } else {
-                telecom.defaultDialerPackage == context.packageName
-            }
-        }
 
         internal fun resolveSimSlotOptions(
             accounts: List<SimAccountResolutionInput>,
